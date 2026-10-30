@@ -1382,6 +1382,9 @@
     let dockerVisibleLabels = null;
     let dockerHideAll = false;
     let dockerLogTimer = null;
+    let dockerPollTimer = null;
+    let dockerRequestController = null;
+    let dockerLogRequestController = null;
     let dockerLogContainer = "";
     let dockerLogProfileKey = "";
     let dockerLogResizeObserver = null;
@@ -1700,6 +1703,7 @@
       renderDockerSortIndicators();
     }
     async function fetchDocker() {
+      if (!isDockerPollingActive()) return;
       if (!viewedServerId) { renderDisconnectedState(); return; }
       if (!isConnectedView()) {
         document.getElementById("docker-subtitle").innerText = "disconnected";
@@ -1709,8 +1713,11 @@
       const requestedServerId = viewedServerId;
       const tbody = document.getElementById("docker-body");
       const subtitle = document.getElementById("docker-subtitle");
+      if (dockerRequestController) return;
+      const controller = new AbortController();
+      dockerRequestController = controller;
       try {
-        const res = await fetch("/api/docker" + serverQuery());
+        const res = await fetch("/api/docker" + serverQuery(), {signal: controller.signal});
         const data = await res.json();
         if (!responseBelongsToServer(requestedServerId, viewedServerId)) return;
         if (data.available === null) {
@@ -1739,10 +1746,38 @@
         renderHomeDockerSummary(dockerRows.filter(c => dockerState(c) === "running"));
         renderDockerRows();
       } catch (err) {
+        if (err.name === "AbortError") return;
         setHomeSummary("home-docker-summary", "Docker unavailable");
         subtitle.innerText = "error";
         tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; color:var(--danger); padding:30px;">Docker query failed: ${escapeHtml(String(err))}</td></tr>`;
+      } finally {
+        if (dockerRequestController === controller) dockerRequestController = null;
       }
+    }
+
+    function isDockerPollingActive() {
+      return document.visibilityState === "visible" && document.hasFocus() &&
+        document.getElementById("page-docker")?.classList.contains("active");
+    }
+    function updateDockerPolling() {
+      const active = isDockerPollingActive();
+      if (active) {
+        if (!dockerPollTimer) {
+          fetchDocker();
+          dockerPollTimer = setInterval(fetchDocker, 5000);
+        }
+        if (dockerLogContainer && !dockerLogTimer) {
+          refreshDockerLog();
+          dockerLogTimer = setInterval(refreshDockerLog, 2000);
+        }
+        return;
+      }
+      if (dockerPollTimer) clearInterval(dockerPollTimer);
+      dockerPollTimer = null;
+      if (dockerRequestController) dockerRequestController.abort();
+      if (dockerLogTimer) clearInterval(dockerLogTimer);
+      dockerLogTimer = null;
+      if (dockerLogRequestController) dockerLogRequestController.abort();
     }
 
     function dockerLabelRow(label = {}) {
@@ -1781,14 +1816,16 @@
         saveDockerLogProfile({width: Math.round(windowEl.getBoundingClientRect().width), height: Math.round(windowEl.getBoundingClientRect().height)});
       });
       dockerLogResizeObserver.observe(document.getElementById("docker-log-window"));
-      await refreshDockerLog(); dockerLogTimer = setInterval(refreshDockerLog, 2000);
+      updateDockerPolling();
     }
-    function closeDockerLog() { if (dockerLogTimer) clearInterval(dockerLogTimer); dockerLogTimer = null; if (dockerLogResizeObserver) dockerLogResizeObserver.disconnect(); document.getElementById("docker-log-modal").style.display = "none"; }
+    function closeDockerLog() { if (dockerLogTimer) clearInterval(dockerLogTimer); dockerLogTimer = null; if (dockerLogRequestController) dockerLogRequestController.abort(); if (dockerLogResizeObserver) dockerLogResizeObserver.disconnect(); document.getElementById("docker-log-modal").style.display = "none"; dockerLogContainer = ""; }
     async function refreshDockerLog() {
-      if (!dockerLogContainer) return;
+      if (!dockerLogContainer || !isDockerPollingActive() || dockerLogRequestController) return;
+      const controller = new AbortController();
+      dockerLogRequestController = controller;
       try {
         const query = serverQuery();
-        const res = await fetch("/api/docker/logs" + (query ? query + "&" : "?") + "container=" + encodeURIComponent(dockerLogContainer) + "&tail=300");
+        const res = await fetch("/api/docker/logs" + (query ? query + "&" : "?") + "container=" + encodeURIComponent(dockerLogContainer) + "&tail=300", {signal: controller.signal});
         const data = await res.json(); const output = document.getElementById("docker-log-output");
         if (!data.ok) { output.innerText = data.message || "Logs unavailable"; return; }
         const previous = output.dataset.content || ""; const next = data.logs || "";
@@ -1832,7 +1869,8 @@
           if (wasAtBottom) output.scrollTop = output.scrollHeight;
           else output.scrollTop = Math.min(output.scrollTop, output.scrollHeight - output.clientHeight);
         }
-      } catch (err) { document.getElementById("docker-log-output").innerText = String(err); }
+      } catch (err) { if (err.name !== "AbortError") document.getElementById("docker-log-output").innerText = String(err); }
+      finally { if (dockerLogRequestController === controller) dockerLogRequestController = null; }
     }
 
     let servicesTab = "remote";
@@ -2588,6 +2626,7 @@
       document.getElementById("clean-orphans-btn").style.display = valid === "forwards" ? "inline-flex" : "none";
       document.querySelector("#header-actions .btn-primary").style.display = valid === "forwards" ? "inline-flex" : "none";
       updateConnectionControls();
+      updateDockerPolling();
       if (valid === "servers") renderServerManagement();
       // Entering Quotas is an explicit request for current values, rather
       // than waiting for the background minute refresh.
@@ -2597,6 +2636,9 @@
     }
     window.addEventListener("hashchange", () => navigatePage(window.location.hash.slice(1), false));
     window.addEventListener("popstate", () => navigatePage(window.location.hash.slice(1), false));
+    window.addEventListener("focus", updateDockerPolling);
+    window.addEventListener("blur", updateDockerPolling);
+    document.addEventListener("visibilitychange", updateDockerPolling);
     try {
       const savedDockerFilter = localStorage.getItem("devboost-docker-filter");
       if (["running", "non-running", "all"].includes(savedDockerFilter)) {
@@ -2607,9 +2649,8 @@
     navigatePage(window.location.hash.slice(1) || "home", false);
     fetchMenubarSetting();
 
-    fetchServers().then(() => { fetchStatus(); fetchDocker(); fetchSyncs(); fetchUsage(); });
+    fetchServers().then(() => { fetchStatus(); updateDockerPolling(); fetchSyncs(); fetchUsage(); });
     setInterval(fetchStatus, 4000);
-    setInterval(fetchDocker, 5000);
     setInterval(fetchSyncs, 8000);
     setInterval(fetchLocalPorts, 10000);
     // Usage snapshots are persisted by the backend, so periodic reads must

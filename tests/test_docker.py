@@ -149,12 +149,20 @@ class TestDockerMonitor(unittest.TestCase):
     @patch("docker_monitor.collect_docker_snapshot", return_value={
         "ok": True, "available": True, "containers": [], "stats": [], "updated_at": 100,
     })
-    def test_monitor_returns_initial_state_then_cached_snapshot(self, collect):
+    @patch("docker_monitor.threading.Thread")
+    def test_monitor_refresh_is_request_driven_and_does_not_start_duplicate_workers(self, thread, collect):
         monitor = DockerMonitor(interval=2)
         initial = monitor.get("one", "box")
         self.assertIsNone(initial["available"])
-        monitor._entries["one"]["stop"].set()
-        # The worker may not have completed; verify the entry contract either way.
+        second = monitor.get("one", "box")
+        self.assertIsNone(second["available"])
+        thread.assert_called_once()
+        collect.assert_not_called()
+        worker = thread.call_args.kwargs["target"]
+        worker(*thread.call_args.kwargs["args"])
+        collect.assert_called_once_with("box")
+        self.assertTrue(monitor.get("one", "box")["available"])
+        self.assertEqual(thread.call_count, 2)
         monitor.stop()
         self.assertEqual(monitor._entries, {})
 

@@ -212,41 +212,33 @@ class DockerMonitor:
                     "host": host,
                     "snapshot": None,
                     "refreshing": False,
-                    "stop": threading.Event(),
                 }
                 self._entries[server_id] = entry
-                threading.Thread(
-                    target=self._worker,
-                    args=(server_id,),
-                    name=f"devboost-docker-{server_id}",
-                    daemon=True,
-                ).start()
             else:
                 entry["host"] = host
             return entry
 
-    def _worker(self, server_id):
-        while True:
-            with self._lock:
-                entry = self._entries.get(server_id)
-                if entry is None or entry["stop"].is_set():
-                    return
-                host = entry["host"]
-                entry["refreshing"] = True
-            snapshot = collect_docker_snapshot(host)
-            with self._lock:
-                entry = self._entries.get(server_id)
-                if entry is None:
-                    return
-                entry["snapshot"] = snapshot
-                entry["refreshing"] = False
-                stop = entry["stop"]
-            if stop.wait(self.interval):
+    def _worker(self, server_id, host):
+        """Refresh one snapshot; the dashboard request cadence controls polling."""
+        snapshot = collect_docker_snapshot(host)
+        with self._lock:
+            entry = self._entries.get(server_id)
+            if entry is None:
                 return
+            entry["snapshot"] = snapshot
+            entry["refreshing"] = False
 
     def get(self, server_id, host):
         entry = self._entry(str(server_id), host)
         with self._lock:
+            if not entry["refreshing"]:
+                entry["refreshing"] = True
+                threading.Thread(
+                    target=self._worker,
+                    args=(str(server_id), entry["host"]),
+                    name=f"devboost-docker-{server_id}",
+                    daemon=True,
+                ).start()
             snapshot = copy.deepcopy(entry["snapshot"])
             refreshing = bool(entry["refreshing"])
         if snapshot is None:
@@ -262,7 +254,4 @@ class DockerMonitor:
 
     def stop(self):
         with self._lock:
-            entries = list(self._entries.values())
             self._entries.clear()
-        for entry in entries:
-            entry["stop"].set()
