@@ -153,6 +153,17 @@ process.stdout.write(JSON.stringify(result));'''
             "promptNamesPaths": True, "nonMirror": True, "prompts": 2,
         })
 
+    def test_new_folder_sync_requires_direction_selection(self):
+        with urllib.request.urlopen(self.base_url + "/") as resp:
+            html = resp.read().decode("utf-8")
+        self.assertIn('<option value="" selected disabled>Select a direction…</option>', html)
+        self.assertNotIn('<option value="two-way" selected>', html)
+
+        with urllib.request.urlopen(self.base_url + "/dashboard/app.js") as resp:
+            app_js = resp.read().decode("utf-8")
+        self.assertIn(' : "";', app_js)
+        self.assertIn('if (!direction) {\n        alert("Choose a sync direction.");', app_js)
+
     def test_quotas_can_query_this_mac(self):
         with urllib.request.urlopen(self.base_url + "/") as resp:
             html = resp.read().decode("utf-8")

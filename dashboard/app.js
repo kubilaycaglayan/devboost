@@ -2151,7 +2151,9 @@
         document.getElementById("sync-mirror-group").style.opacity = "1";
         hint.innerText = dir === "push"
           ? "Push: local is the source of truth, copied to the server."
-          : "Pull: server is the source of truth, copied to this Mac.";
+          : dir === "pull"
+            ? "Pull: server is the source of truth, copied to this Mac."
+            : "Choose how files should move between the folders.";
       }
     }
 
@@ -2163,7 +2165,7 @@
       document.getElementById("sync-local-path").value = existing ? (existing.local_path || "") : "";
       document.getElementById("sync-remote-path").value = existing ? (existing.remote_path || "") : "";
       document.getElementById("sync-label").value = existing ? (existing.label || "") : "";
-      document.getElementById("sync-direction").value = existing ? (existing.direction || "two-way") : "two-way";
+      document.getElementById("sync-direction").value = existing ? (existing.direction || "two-way") : "";
       document.getElementById("sync-mirror").checked = existing ? !!existing.mirror : false;
       document.getElementById("sync-always").checked = existing ? !!existing.always : true;
       document.getElementById("sync-interval").value = existing ? (existing.interval || 15) : 15;
@@ -2585,6 +2587,11 @@
       if (isNaN(interval)) interval = 15;
       if (!localPath || !remotePath) {
         alert("Pick both a local folder and a remote folder (use Browse for quick select).");
+        return;
+      }
+      if (!direction) {
+        alert("Choose a sync direction.");
+        document.getElementById("sync-direction").focus();
         return;
       }
       if (mirror && !confirmMirrorSync(direction, localPath, remotePath)) return;
