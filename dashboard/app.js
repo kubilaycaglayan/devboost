@@ -1195,10 +1195,10 @@
             <td>${activeBadge}</td>
             <td>
               <div class="actions-cell">
-                <button class="btn btn-sm" ${runtimeActive ? `onclick="toggleAlways(${f.local_port}, ${!f.always}, ${JSON.stringify(data.server_id)})"` : "disabled"} title="${runtimeActive ? (f.always ? 'Change to temporary session' : 'Make persistent (Always Forward)') : 'Disconnected — configuration only'}">
+                <button class="btn btn-sm" ${runtimeActive ? `onclick='toggleAlways(${f.local_port}, ${!f.always}, ${JSON.stringify(data.server_id)})'` : "disabled"} title="${runtimeActive ? (f.always ? 'Change to temporary session' : 'Make persistent (Always Forward)') : 'Disconnected — configuration only'}">
                   ${f.always ? 'Make Session' : 'Make Always'}
                 </button>
-                <button class="btn btn-sm btn-danger" ${runtimeActive ? `onclick="deleteForward(${f.local_port}, ${JSON.stringify(data.server_id)})"` : "disabled"} title="${runtimeActive ? 'Remove forward' : 'Disconnected — configuration only'}">
+                <button class="btn btn-sm btn-danger" ${runtimeActive ? `onclick='deleteForward(${f.local_port}, ${JSON.stringify(data.server_id)})'` : "disabled"} title="${runtimeActive ? 'Remove forward' : 'Disconnected — configuration only'}">
                   Delete
                 </button>
               </div>

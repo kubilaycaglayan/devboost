@@ -535,6 +535,12 @@ process.stdout.write(JSON.stringify([
         self.assertIn('server_id: serverId, local_port: localPort, always: makeAlways', app_js)
         self.assertIn("fetchStatus(true)", app_js)
 
+    def test_forward_row_actions_quote_server_id_inside_html_attribute(self):
+        with urllib.request.urlopen(self.base_url + "/dashboard/app.js") as resp:
+            app_js = resp.read().decode("utf-8")
+        self.assertIn("onclick='deleteForward(${f.local_port}, ${JSON.stringify(data.server_id)})'", app_js)
+        self.assertIn("onclick='toggleAlways(${f.local_port}, ${!f.always}, ${JSON.stringify(data.server_id)})'", app_js)
+
     @patch("dashboard.http.remove_forward")
     @patch("dashboard.http.toggle_always")
     @patch("dashboard.http.is_server_connected", return_value=True)
