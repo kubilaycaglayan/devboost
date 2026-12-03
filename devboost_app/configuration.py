@@ -1,12 +1,82 @@
 """Configuration persistence and migration with explicit runtime dependencies."""
 
+import copy
+import fcntl
 import json
 import os
 import shutil
 import tempfile
+from contextlib import contextmanager
 
 
-def _write_config_atomic(runtime, cfg):
+class _ConfigSnapshot(dict):
+    """Loaded config with the forward rules as they were read from disk."""
+
+    def __init__(self, data):
+        super().__init__(data)
+        self.forward_baseline = copy.deepcopy(self.get("forward_configs", []))
+
+
+@contextmanager
+def _config_file_lock(runtime):
+    lock_path = runtime.CONFIG_FILE + ".lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _forward_key(row):
+    if not isinstance(row, dict):
+        return None
+    try:
+        port = int(row.get("local_port"))
+    except (TypeError, ValueError):
+        return None
+    return row.get("server_id"), port
+
+
+def _merge_forward_configs(baseline, proposed, latest):
+    """Apply this save's forward edits to the latest disk version.
+
+    Background usage refreshes and folder sync runs can hold a config snapshot
+    while doing slow work. Merge their eventual saves by forward identity so
+    they cannot overwrite a port rule added or removed in the meantime.
+    """
+    baseline = baseline if isinstance(baseline, list) else []
+    proposed = proposed if isinstance(proposed, list) else []
+    latest = latest if isinstance(latest, list) else []
+    before = {_forward_key(row): row for row in baseline if _forward_key(row) is not None}
+    wanted = {_forward_key(row): row for row in proposed if _forward_key(row) is not None}
+    after = {_forward_key(row): row for row in latest if _forward_key(row) is not None}
+    changed = {key for key in before.keys() | wanted.keys() if before.get(key) != wanted.get(key)}
+    if not changed:
+        return copy.deepcopy(latest)
+
+    merged = []
+    emitted = set()
+    for row in latest:
+        key = _forward_key(row)
+        if key not in changed:
+            merged.append(copy.deepcopy(row))
+            if key is not None:
+                emitted.add(key)
+            continue
+        if key in wanted:
+            merged.append(copy.deepcopy(wanted[key]))
+            emitted.add(key)
+        # A changed key missing from wanted was deliberately removed.
+
+    for key, row in wanted.items():
+        if key in changed and key not in before and key not in after and key not in emitted:
+            merged.append(copy.deepcopy(row))
+    return merged
+
+
+def _write_config_atomic_unlocked(runtime, cfg):
     directory = os.path.dirname(os.path.abspath(runtime.CONFIG_FILE))
     backup = runtime.CONFIG_FILE + ".bak"
     fd, temporary = tempfile.mkstemp(prefix=".config-", suffix=".json", dir=directory)
@@ -41,6 +111,15 @@ def _write_config_atomic(runtime, cfg):
         except OSError:
             pass
         raise
+
+
+def _write_config_atomic(runtime, cfg):
+    with _config_file_lock(runtime):
+        _write_config_atomic_unlocked(runtime, cfg)
+
+
+def _snapshot(cfg):
+    return _ConfigSnapshot(cfg)
 
 
 def _migrate_legacy_config(runtime):
@@ -98,7 +177,7 @@ def load_config(runtime):
                     _write_config_atomic(runtime, cfg)
                 except Exception:
                     pass
-            return cfg
+            return _snapshot(cfg)
         except Exception:
             # A failed read should not turn the next save into a replacement
             # of the user's state with defaults. Recover the previous atomic
@@ -115,11 +194,11 @@ def load_config(runtime):
                 cfg.setdefault("usage_snapshots", {})
                 cfg.setdefault("forward_configs", [])
                 cfg.setdefault("menubar_enabled", True)
-                return cfg
+                return _snapshot(cfg)
             except Exception:
                 pass
     default_server = runtime.default_server_from_env(order=0)
-    return {
+    return _snapshot({
         "labels": {}, "rules": {}, "docker_labels": _default_docker_labels(),
         "history": [], "server_labels": {}, "usage_accounts": [],
         "usage_snapshots": {}, "servers": [default_server],
@@ -128,11 +207,26 @@ def load_config(runtime):
         "connected_server_ids": [default_server.get("id")],
         "active_server_id": default_server.get("id"),
         "last_connected_server_id": default_server.get("id"),
-    }
+    })
 
 
 def save_config(runtime, cfg):
     runtime.ensure_dirs()
     cfg, _ = runtime.ensure_servers_migrated(cfg)
     cfg, _ = runtime.ensure_syncs_migrated(cfg)
-    _write_config_atomic(runtime, cfg)
+    with _config_file_lock(runtime):
+        if isinstance(cfg, _ConfigSnapshot):
+            try:
+                with open(runtime.CONFIG_FILE, "r", encoding="utf-8") as handle:
+                    latest = json.load(handle)
+                cfg["forward_configs"] = _merge_forward_configs(
+                    cfg.forward_baseline,
+                    cfg.get("forward_configs", []),
+                    latest.get("forward_configs", []),
+                )
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+        _write_config_atomic_unlocked(runtime, cfg)
+        if isinstance(cfg, _ConfigSnapshot):
+            cfg.forward_baseline = copy.deepcopy(cfg.get("forward_configs", []))
+    return cfg

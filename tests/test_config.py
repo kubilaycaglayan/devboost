@@ -40,6 +40,39 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(loaded["labels"]["8080"], "Custom App")
         self.assertTrue(loaded["rules"]["3030"]["always"])
 
+    def test_stale_config_save_preserves_concurrent_forward_addition(self):
+        initial = devboost.load_config()
+        server_id = initial["servers"][0]["id"]
+        devboost.save_config(initial)
+
+        stale_snapshot = devboost.load_config()
+        current = devboost.load_config()
+        current["forward_configs"].append({
+            "server_id": server_id,
+            "local_port": 9156,
+            "remote_port": 9156,
+            "always": False,
+            "running": True,
+        })
+        devboost.save_config(current)
+
+        stale_snapshot["usage_snapshots"]["account"] = {"ok": True}
+        devboost.save_config(stale_snapshot)
+
+        saved = devboost.load_config()
+        self.assertEqual(
+            [(row["server_id"], row["local_port"]) for row in saved["forward_configs"]],
+            [(server_id, 9156)],
+        )
+
+        stale_snapshot = devboost.load_config()
+        current = devboost.load_config()
+        current["forward_configs"].clear()
+        devboost.save_config(current)
+        stale_snapshot["usage_snapshots"]["account"] = {"ok": False}
+        devboost.save_config(stale_snapshot)
+        self.assertEqual(devboost.load_config()["forward_configs"], [])
+
     def test_config_backup_recovers_previous_labels_after_corruption(self):
         first = {"labels": {"3030": "Grafana"}, "docker_labels": [{"name": "Work", "match": "work"}]}
         second = {"labels": {"8080": "App"}, "docker_labels": [{"name": "Other", "match": "other"}]}
