@@ -73,6 +73,58 @@ class TestConfig(unittest.TestCase):
         devboost.save_config(stale_snapshot)
         self.assertEqual(devboost.load_config()["forward_configs"], [])
 
+    def test_background_save_preserves_added_forward_labels(self):
+        initial = devboost.load_config()
+        sid = initial["servers"][0]["id"]
+        devboost.save_config(initial)
+        stale = devboost.load_config()
+        from devboost_app import forwarding
+        with patch.object(devboost, "kill_port_processes"), \
+                patch.object(devboost, "remove_launchagent"), \
+                patch.object(forwarding, "_start_session_forward"):
+            devboost.add_forward(49173, label="Live Preview", server_ref=sid)
+        stale["usage_snapshots"]["account"] = {"ok": True}
+        devboost.save_config(stale)
+        saved = devboost.load_config()
+        self.assertEqual(devboost.get_server_labels(saved, sid)["49173"], "Live Preview")
+        self.assertEqual(saved["labels"]["49173"], "Live Preview")
+        self.assertEqual(saved["forward_configs"][0]["local_port"], 49173)
+        self.assertTrue(saved["usage_snapshots"]["account"]["ok"])
+
+    def test_concurrent_labels_merge_by_server_and_port(self):
+        initial = devboost.load_config()
+        initial["server_labels"] = {"art-ts": {"3000": "UI", "8080": "API"}}
+        devboost.save_config(initial)
+        first = devboost.load_config()
+        second = devboost.load_config()
+        first["server_labels"]["art-ts"]["3000"] = "New UI"
+        first["server_labels"]["other"] = {"9000": "Other"}
+        devboost.save_config(first)
+        second["server_labels"]["art-ts"]["8080"] = "New API"
+        devboost.save_config(second)
+        expected = {"art-ts": {"3000": "New UI", "8080": "New API"},
+                    "other": {"9000": "Other"}}
+        self.assertEqual(devboost.load_config()["server_labels"], expected)
+        # Reusing a snapshot must advance its baseline after each save.
+        first["server_labels"]["art-ts"]["3000"] = "Newest UI"
+        devboost.save_config(first)
+        expected["art-ts"]["3000"] = "Newest UI"
+        self.assertEqual(devboost.load_config()["server_labels"], expected)
+
+    def test_stale_save_does_not_resurrect_deleted_labels(self):
+        initial = devboost.load_config()
+        initial["server_labels"] = {"art-ts": {"3000": "UI", "8080": "API"},
+                                    "other": {"9000": "Other"}}
+        devboost.save_config(initial)
+        stale = devboost.load_config()
+        current = devboost.load_config()
+        del current["server_labels"]["art-ts"]["3000"]
+        del current["server_labels"]["other"]
+        devboost.save_config(current)
+        devboost.save_config(stale)
+        self.assertEqual(devboost.load_config()["server_labels"],
+                         {"art-ts": {"8080": "API"}})
+
     def test_config_backup_recovers_previous_labels_after_corruption(self):
         first = {"labels": {"3030": "Grafana"}, "docker_labels": [{"name": "Work", "match": "work"}]}
         second = {"labels": {"8080": "App"}, "docker_labels": [{"name": "Other", "match": "other"}]}

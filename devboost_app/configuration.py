@@ -10,11 +10,13 @@ from contextlib import contextmanager
 
 
 class _ConfigSnapshot(dict):
-    """Loaded config with the forward rules as they were read from disk."""
+    """Loaded config with baselines for concurrently edited forwarding state."""
 
     def __init__(self, data):
         super().__init__(data)
         self.forward_baseline = copy.deepcopy(self.get("forward_configs", []))
+        self.label_baseline = {key: copy.deepcopy(self.get(key, {}))
+                               for key in ("labels", "server_labels")}
 
 
 @contextmanager
@@ -73,6 +75,30 @@ def _merge_forward_configs(baseline, proposed, latest):
     for key, row in wanted.items():
         if key in changed and key not in before and key not in after and key not in emitted:
             merged.append(copy.deepcopy(row))
+    return merged
+
+
+def _merge_labels(baseline, proposed, latest):
+    """Apply explicit label edits, preserving unrelated concurrent edits.
+
+    Dictionaries recurse so two ports on the same server can be edited
+    independently. An explicit deletion wins; an unchanged stale entry never
+    resurrects a deleted label or server namespace.
+    """
+    merged = copy.deepcopy(latest)
+    for key in baseline.keys() | proposed.keys():
+        if key not in proposed:
+            merged.pop(key, None)
+        elif key not in baseline:
+            if isinstance(proposed[key], dict):
+                merged[key] = _merge_labels({}, proposed[key], merged.get(key, {}))
+            else:
+                merged[key] = copy.deepcopy(proposed[key])
+        elif baseline[key] != proposed[key]:
+            if isinstance(baseline[key], dict) and isinstance(proposed[key], dict):
+                merged[key] = _merge_labels(baseline[key], proposed[key], merged.get(key, {}))
+            else:
+                merged[key] = copy.deepcopy(proposed[key])
     return merged
 
 
@@ -219,6 +245,8 @@ def save_config(runtime, cfg):
             try:
                 with open(runtime.CONFIG_FILE, "r", encoding="utf-8") as handle:
                     latest = json.load(handle)
+                for key, baseline in cfg.label_baseline.items():
+                    cfg[key] = _merge_labels(baseline, cfg.get(key, {}), latest.get(key, {}))
                 cfg["forward_configs"] = _merge_forward_configs(
                     cfg.forward_baseline,
                     cfg.get("forward_configs", []),
@@ -229,4 +257,6 @@ def save_config(runtime, cfg):
         _write_config_atomic_unlocked(runtime, cfg)
         if isinstance(cfg, _ConfigSnapshot):
             cfg.forward_baseline = copy.deepcopy(cfg.get("forward_configs", []))
+            cfg.label_baseline = {key: copy.deepcopy(cfg.get(key, {}))
+                                  for key in ("labels", "server_labels")}
     return cfg
