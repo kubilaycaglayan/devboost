@@ -36,6 +36,7 @@ from devboost_app import folder_sync
 from devboost_app import forwarding
 from devboost_app import cli
 from devboost_app import server_management
+from devboost_app import server_work
 from devboost_app import usage_accounts
 from devboost_app import history
 from devboost_app import sync_helpers
@@ -680,7 +681,15 @@ def clean_orphaned_tunnels(*args, **kwargs):
     return forwarding.invoke("clean_orphaned_tunnels", sys.modules[__name__], *args, **kwargs)
 
 
-DOCKER_MONITOR = DockerMonitor(interval=5)
+def collect_server_docker_snapshot(server_id, host):
+    try:
+        with server_work.connected(CONFIG_DIR, server_id, load_config):
+            return collect_docker_snapshot(host)
+    except server_work.ServerDisconnected as exc:
+        return {"ok": False, "available": False, "containers": [], "message": str(exc)}
+
+
+DOCKER_MONITOR = DockerMonitor(interval=5, collector=collect_server_docker_snapshot)
 
 
 def get_docker_labels():

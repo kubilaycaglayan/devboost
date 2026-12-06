@@ -1,9 +1,8 @@
 """Docker discovery and labeling service."""
 
 import re
-import subprocess
-
 from docker_monitor import collect_docker_logs, docker_container_action
+from . import server_work
 
 
 def get_labels(runtime):
@@ -31,7 +30,9 @@ def apply_labels(containers, labels):
 def get_status(runtime, server_ref=None):
     cfg = runtime.load_config()
     server = runtime.resolve_server(cfg, server_ref)
-    snapshot = runtime.DOCKER_MONITOR.get(server.get("id"), server.get("ssh_host"))
+    sid = server["id"]
+    snapshot = runtime.DOCKER_MONITOR.get(sid, server["ssh_host"],
+                                          cached_only=not runtime.is_server_connected(cfg, sid))
     apply_labels(snapshot.get("containers", []), get_labels(runtime))
     snapshot.update({
         "server_id": server.get("id"),
@@ -44,7 +45,11 @@ def get_status(runtime, server_ref=None):
 def get_logs(runtime, server_ref, container, tail=200):
     cfg = runtime.load_config()
     server = runtime.resolve_server(cfg, server_ref)
-    result = collect_docker_logs(server.get("ssh_host"), container, tail=tail)
+    try:
+        with server_work.connected(runtime.CONFIG_DIR, server["id"], runtime.load_config):
+            result = collect_docker_logs(server["ssh_host"], container, tail=tail)
+    except server_work.ServerDisconnected as exc:
+        result = {"ok": False, "logs": "", "message": str(exc)}
     result.update({"server_id": server.get("id"), "container": container})
     return result
 
@@ -52,25 +57,27 @@ def get_logs(runtime, server_ref, container, tail=200):
 def action(runtime, server_ref, container, operation):
     cfg = runtime.load_config()
     server = runtime.resolve_server(cfg, server_ref)
-    result = docker_container_action(server.get("ssh_host"), operation, container)
+    try:
+        with server_work.connected(runtime.CONFIG_DIR, server["id"], runtime.load_config):
+            result = docker_container_action(server["ssh_host"], operation, container)
+    except server_work.ServerDisconnected as exc:
+        result = {"ok": False, "message": str(exc)}
     result.update({"server_id": server.get("id"), "container": container})
     return result
 
 
 def scan_services(runtime, server_ref=None):
-    cfg = runtime.load_config() if server_ref else None
-    if isinstance(server_ref, dict):
-        ssh_host = server_ref.get("ssh_host")
-    elif server_ref and cfg is not None:
-        ssh_host = runtime.resolve_server(cfg, server_ref).get("ssh_host")
-    else:
-        ssh_host = runtime.SSH_HOST
+    cfg = runtime.load_config()
+    ref = server_ref.get("id") if isinstance(server_ref, dict) else server_ref
+    server = runtime.resolve_server(cfg, ref)
     services = []
     try:
-        res = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", ssh_host, "ss -tlnp 2>/dev/null"],
-            capture_output=True, text=True,
-        )
+        with server_work.connected(runtime.CONFIG_DIR, server["id"], runtime.load_config):
+            res = server_work.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+                 server["ssh_host"], "ss -tlnp 2>/dev/null"],
+                capture_output=True, text=True, timeout=15,
+            )
         if res.returncode == 0:
             for line in res.stdout.splitlines():
                 if "LISTEN" not in line:

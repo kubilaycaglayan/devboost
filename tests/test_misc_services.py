@@ -59,12 +59,17 @@ class TestHistoryAndLocalPorts(unittest.TestCase):
 
 
 class TestDockerService(unittest.TestCase):
-    def _runtime(self, snapshot=None):
+    def _runtime(self, snapshot=None, connected=True):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
         return types.SimpleNamespace(
+            CONFIG_DIR=temp.name,
             load_config=lambda: {"servers": [{"id": "one", "ssh_host": "box", "name": "Box"}],
+                                 "connected_server_ids": ["one"] if connected else [],
                                  "docker_labels": [{"name": "Web", "match": "web", "enabled": True}]},
             resolve_server=lambda cfg, ref: cfg["servers"][0],
-            DOCKER_MONITOR=types.SimpleNamespace(get=lambda *args: snapshot or {"containers": []}),
+            is_server_connected=devboost.is_server_connected,
+            DOCKER_MONITOR=types.SimpleNamespace(get=MagicMock(return_value=snapshot or {"containers": []})),
             DEFAULT_LABELS={8080: "Web"},
         )
 
@@ -74,7 +79,7 @@ class TestDockerService(unittest.TestCase):
         self.assertEqual(result["server_id"], "one")
         self.assertEqual(result["containers"][0]["labels"][0]["name"], "Web")
 
-    @patch("devboost_app.docker_service.subprocess.run")
+    @patch("devboost_app.docker_service.server_work.run")
     def test_scan_services_filters_system_ports_and_extracts_process(self, run):
         run.return_value = MagicMock(returncode=0, stdout=(
             "LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1))\n"
@@ -82,6 +87,20 @@ class TestDockerService(unittest.TestCase):
         result = docker_service.scan_services(self._runtime(), "one")
         self.assertEqual(result[0]["port"], 8080)
         self.assertEqual(result[0]["process"], "python")
+
+    def test_disconnected_docker_views_and_actions_do_not_run_ssh(self):
+        runtime = self._runtime(connected=False)
+        with patch.object(docker_service, "collect_docker_logs") as logs, \
+                patch.object(docker_service, "docker_container_action") as action, \
+                patch("devboost_app.docker_service.server_work.run") as run:
+            docker_service.get_status(runtime, "one")
+            runtime.DOCKER_MONITOR.get.assert_called_once_with("one", "box", cached_only=True)
+            self.assertFalse(docker_service.get_logs(runtime, "one", "web")["ok"])
+            self.assertFalse(docker_service.action(runtime, "one", "web", "stop")["ok"])
+            self.assertEqual(docker_service.scan_services(runtime, "one"), [])
+        logs.assert_not_called()
+        action.assert_not_called()
+        run.assert_not_called()
 
 
 class TestCLI(unittest.TestCase):

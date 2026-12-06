@@ -1,7 +1,7 @@
 """SSH forwarding and LaunchAgent management service."""
 
 from . import config_diagnostics as diagnostics
-from . import launch_agents
+from . import launch_agents, server_work
 
 import inspect
 import glob
@@ -101,19 +101,16 @@ def _infer_server_id_for_plist(data, ssh_dest, port):
     return None
 
 def is_server_reachable(ssh_host=None, server=None):
-    target = None
-    if isinstance(server, dict):
-        target = server.get("ssh_host")
-    elif ssh_host:
-        target = ssh_host
-    else:
-        target = SSH_HOST
+    if not isinstance(server, dict):
+        server = get_server(load_config(), ssh_host or SSH_HOST)
+    if not server:
+        return False
     try:
-        res = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", target, "true"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        with server_work.connected(CONFIG_DIR, server["id"], load_config):
+            res = server_work.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", server["ssh_host"], "true"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+            )
         return res.returncode == 0
     except Exception:
         return False

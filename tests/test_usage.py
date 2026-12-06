@@ -101,14 +101,27 @@ class TestUsageMonitoring(unittest.TestCase):
     @patch.object(devboost, "_read_codex_api", return_value={"quotas": [{"remaining": 7, "unit": "%"}]})
     def test_usage_status_refreshes_against_selected_server(self, remote, _upstream):
         devboost.save_usage_account({"provider": "codex", "name": "remote"})
-        cfg = devboost.load_config()
         server = devboost.add_server("box", name="Remote box")
+        cfg = devboost.load_config()
+        cfg["connected_server_ids"].append(server["id"])
+        devboost.save_config(cfg)
         status = devboost.get_usage_status(refresh=True, server_ref=server["id"])
         self.assertEqual(status["server_id"], server["id"])
         self.assertEqual(status["server_host"], "box")
         self.assertEqual(status["snapshots"]["codex-remote"]["quotas"][0]["remaining"], 7)
         self.assertEqual(remote.call_args.args[0]["id"], "codex-remote")
         self.assertEqual(remote.call_args.kwargs["server"]["ssh_host"], "box")
+
+    def test_disconnected_usage_refresh_only_returns_saved_snapshot(self):
+        account = devboost.save_usage_account({"provider": "codex", "name": "remote"})
+        server = devboost.add_server("box")
+        cfg = devboost.load_config()
+        cfg["usage_snapshots"][f"{server['id']}:{account['id']}"] = {"quotas": [{"remaining": 7}]}
+        devboost.save_config(cfg)
+        with patch.object(devboost, "_read_codex_upstream") as upstream:
+            status = devboost.get_usage_status(refresh=True, server_ref=server["id"])
+        upstream.assert_not_called()
+        self.assertEqual(status["snapshots"][account["id"]]["quotas"], [{"remaining": 7}])
 
     def test_remove_usage_account_removes_snapshot(self):
         account = devboost.save_usage_account({"provider": "custom", "name": "remove",

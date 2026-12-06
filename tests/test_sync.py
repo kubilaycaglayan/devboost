@@ -541,6 +541,13 @@ class TestFolderSync(unittest.TestCase):
         self.assertTrue(outcome["skipped"], outcome)
         self.assertIn("disconnected", outcome["message"])
 
+    def test_disconnected_folder_picker_does_not_run_ssh(self):
+        server = devboost.add_server("offline")
+        with patch.object(devboost, "_ssh_remote_cmd") as ssh:
+            self.assertFalse(devboost.browse_remote(server["id"], "/")["ok"])
+            self.assertFalse(devboost.mkdir_remote(server["id"], "/", "folder")["ok"])
+        ssh.assert_not_called()
+
     def test_run_sync_skips_when_another_process_holds_sync_lock(self):
         lock_dir = os.path.join(self.temp_dir.name, "sync-locks")
         os.makedirs(lock_dir, exist_ok=True)

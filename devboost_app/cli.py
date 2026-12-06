@@ -5,6 +5,8 @@ import sys
 import time
 import types
 
+from . import server_work
+
 
 class _RuntimeGlobals(dict):
     def __init__(self, runtime, base):
@@ -115,7 +117,7 @@ def cli_docker(server_ref=None):
     server = resolve_server(cfg, server_ref)
     print(f"\nChecking Docker on {server.get('ssh_host')}...")
     # CLI users expect a result now; the dashboard uses the cached worker path.
-    snapshot = collect_docker_snapshot(server.get("ssh_host"))
+    snapshot = collect_server_docker_snapshot(server["id"], server["ssh_host"])
     if snapshot.get("available") is not True:
         print(snapshot.get("message") or "Docker is unavailable on the server.")
         return
@@ -144,10 +146,15 @@ def cli_lazydocker(server_ref=None):
     server = resolve_server(cfg, server_ref)
     host = server.get("ssh_host")
     print(f"Opening lazydocker on {host}...")
-    result = subprocess.run([
-        "ssh", "-t", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-        host, "lazydocker",
-    ])
+    try:
+        with server_work.connected(CONFIG_DIR, server["id"], load_config):
+            result = server_work.run([
+                "ssh", "-t", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                host, "lazydocker",
+            ], timeout=None, interactive=True)
+    except server_work.ServerDisconnected as exc:
+        print(str(exc))
+        return
     if result.returncode != 0:
         print("Could not start lazydocker. Check that it is installed on the server and that SSH works.")
 

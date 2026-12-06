@@ -6,6 +6,7 @@ import time
 import types
 from concurrent.futures import ThreadPoolExecutor
 
+from . import server_work
 
 class _RuntimeGlobals(dict):
     def __init__(self, runtime, base):
@@ -40,6 +41,18 @@ def get_usage_accounts(cfg=None):
             for a in cfg.get("usage_accounts", []) if isinstance(a, dict)]
 
 def refresh_usage_account(account, server=None):
+    if not server:
+        return _refresh_usage_account(account)
+    try:
+        with server_work.connected(CONFIG_DIR, server["id"], load_config):
+            result = _refresh_usage_account(account, server)
+            server_work.check_current()
+            return result
+    except server_work.ServerDisconnected as exc:
+        return {"ok": False, "skipped": True, "message": str(exc)}
+
+
+def _refresh_usage_account(account, server=None):
     started = time.time()
     try:
         explicit_url = account.get("balance_url") or account.get("usage_url")
@@ -120,6 +133,7 @@ def refresh_usage_account(account, server=None):
 def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_only=False):
     cfg = load_config()
     server = resolve_server(cfg, server_ref) if server_ref else None
+    cached_only = cached_only or bool(server and not is_server_connected(cfg, server["id"]))
     server_id = server.get("id") if server else "local"
     accounts = [a for a in cfg.get("usage_accounts", []) if isinstance(a, dict) and a.get("enabled", True)]
     if account_id:
@@ -142,6 +156,8 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
         with ThreadPoolExecutor(max_workers=min(8, len(due))) as pool:
             results = pool.map(lambda account: refresh_usage_account(account, server=server), due)
             for account, result in zip(due, results):
+                if result.get("skipped"):
+                    continue
                 key = snapshot_key(account)
                 previous = snapshots.get(key, {})
                 if account.get("provider") == "agy" and (not result.get("ok") or result.get("stale")):
@@ -243,7 +259,7 @@ def reorder_usage_accounts(order_ids):
 def _bound_functions(runtime):
     base = dict(globals())
     namespace = _RuntimeGlobals(runtime, base)
-    for name in _FUNCTIONS:
+    for name in [*_FUNCTIONS, "_refresh_usage_account"]:
         original = base[name]
         namespace[name] = types.FunctionType(
             original.__code__, namespace, original.__name__,

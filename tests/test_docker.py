@@ -1,5 +1,6 @@
 import json
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -166,15 +167,17 @@ class TestDockerMonitor(unittest.TestCase):
         monitor.stop()
         self.assertEqual(monitor._entries, {})
 
-    @patch("devboost.subprocess.run")
+    @patch("devboost_app.cli.server_work.run")
     @patch("devboost.load_config")
     def test_lazydocker_uses_interactive_ssh(self, mock_load_config, mock_run):
         mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
         mock_load_config.return_value = {
             "servers": [{"id": "myhost", "ssh_host": "myhost", "name": "My host", "order": 0}],
+            "connected_server_ids": ["myhost"],
             "labels": {}, "server_labels": {}, "syncs": [], "history": [],
         }
-        devboost.cli_lazydocker("myhost")
+        with tempfile.TemporaryDirectory() as directory, patch.object(devboost, "CONFIG_DIR", directory):
+            devboost.cli_lazydocker("myhost")
         args = mock_run.call_args.args[0]
         self.assertEqual(args[-2:], ["myhost", "lazydocker"])
         self.assertIn("-t", args)

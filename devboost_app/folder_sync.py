@@ -43,7 +43,7 @@ class _RuntimeGlobals(dict):
 
 _FUNCTIONS = ["ensure_syncs_migrated","get_sync","get_syncs_for_server","get_sync_plist_label","get_sync_plist_path","get_sync_executable_args","_scan_sync_agents_raw","create_sync_agent","restore_auto_sync_agents","restore_sync_agents_for_server","suspend_sync_agents_for_server","restore_packaged_forward_agents","remove_sync_agent","remove_sync_agents_for_server","_ssh_remote_cmd","_ensure_remote_dir","check_rsync_prereqs","run_sync","_run_sync_unlocked","add_sync","remove_sync_entry","toggle_sync_always","update_sync","get_syncs_status","record_folder_history","get_folder_history","browse_local","browse_remote","_validate_new_folder_name","mkdir_local","mkdir_remote"]
 _PATCHABLE_COLLABORATORS = {"_ssh_remote_cmd", "_ensure_remote_dir", "check_rsync_prereqs", "build_rsync_commands", "explain_rsync_output"}
-_FUNCTIONS.append("_execute_sync")
+_FUNCTIONS.extend(("_execute_sync", "_browse_remote", "_mkdir_remote"))
 
 
 def ensure_syncs_migrated(cfg):
@@ -404,7 +404,7 @@ def _run_sync_unlocked(sync_id, timeout=300, trigger="manual"):
 
     sid = server["id"]
     try:
-        with server_work.operation(CONFIG_DIR, sid, lambda: is_server_connected(load_config(), sid)):
+        with server_work.connected(CONFIG_DIR, sid, load_config):
             return _execute_sync(cfg, sync, ssh_host, local, remote, timeout)
     except server_work.ServerDisconnected as exc:
         return {"ok": False, "skipped": True, "message": str(exc)}
@@ -773,9 +773,15 @@ def browse_local(path=""):
 
 def browse_remote(server_ref=None, path=""):
     """Lists remote directories over SSH for the folder picker."""
-    cfg = load_config()
-    server = resolve_server(cfg, server_ref)
-    ssh_host = server.get("ssh_host")
+    server = resolve_server(load_config(), server_ref)
+    try:
+        with server_work.connected(CONFIG_DIR, server["id"], load_config):
+            return _browse_remote(server["ssh_host"], path)
+    except server_work.ServerDisconnected as exc:
+        return {"ok": False, "path": path, "entries": [], "message": str(exc)}
+
+
+def _browse_remote(ssh_host, path):
     want = (path or "").strip() or "~"
     # Resolve ~ to absolute once so parent navigation works with posixpath.
     if want in ("~", "~/", "$HOME"):
@@ -854,9 +860,15 @@ def mkdir_local(parent="", name=""):
 def mkdir_remote(server_ref=None, parent="", name=""):
     """Creates a remote folder over SSH for the picker. Returns {ok, path, ...}."""
     clean = _validate_new_folder_name(name)
-    cfg = load_config()
-    server = resolve_server(cfg, server_ref)
-    ssh_host = server.get("ssh_host")
+    server = resolve_server(load_config(), server_ref)
+    try:
+        with server_work.connected(CONFIG_DIR, server["id"], load_config):
+            return _mkdir_remote(server["ssh_host"], parent, clean)
+    except server_work.ServerDisconnected as exc:
+        return {"ok": False, "path": parent, "message": str(exc)}
+
+
+def _mkdir_remote(ssh_host, parent, clean):
     base = (parent or "").strip() or "~"
     if base.startswith("~") or base in ("$HOME", "") or not base.startswith("/"):
         home_probe = _ssh_remote_cmd(ssh_host, "pwd")

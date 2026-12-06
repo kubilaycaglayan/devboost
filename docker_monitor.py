@@ -199,10 +199,11 @@ def collect_docker_logs(host, container, tail=200, timeout=30):
 class DockerMonitor:
     """One lightweight refresh worker per configured server."""
 
-    def __init__(self, interval=5):
+    def __init__(self, interval=5, collector=None):
         self.interval = max(2, int(interval))
         self._lock = threading.RLock()
         self._entries = {}
+        self._collector = collector
 
     def _entry(self, server_id, host):
         with self._lock:
@@ -220,7 +221,8 @@ class DockerMonitor:
 
     def _worker(self, server_id, host):
         """Refresh one snapshot; the dashboard request cadence controls polling."""
-        snapshot = collect_docker_snapshot(host)
+        snapshot = (self._collector(server_id, host) if self._collector
+                    else collect_docker_snapshot(host))
         with self._lock:
             entry = self._entries.get(server_id)
             if entry is None:
@@ -228,10 +230,10 @@ class DockerMonitor:
             entry["snapshot"] = snapshot
             entry["refreshing"] = False
 
-    def get(self, server_id, host):
+    def get(self, server_id, host, *, cached_only=False):
         entry = self._entry(str(server_id), host)
         with self._lock:
-            if not entry["refreshing"]:
+            if not cached_only and not entry["refreshing"]:
                 entry["refreshing"] = True
                 threading.Thread(
                     target=self._worker,
@@ -245,7 +247,8 @@ class DockerMonitor:
             return {
                 "ok": True, "available": None, "containers": [], "stats": [],
                 "updated_at": None, "refreshing": refreshing,
-                "message": "Checking Docker on the server...",
+                "message": ("Server is disconnected" if cached_only
+                            else "Checking Docker on the server..."),
             }
         snapshot["refreshing"] = refreshing
         if snapshot.get("updated_at"):
