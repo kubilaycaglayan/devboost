@@ -19,13 +19,40 @@ case "${1:-}" in
   *) echo "Usage: $0 [--foreground]" >&2; exit 2 ;;
 esac
 
+journal_config_copy() {
+  # Best effort only: a diagnostic failure must not block the launcher.
+  python3 - "$SOURCE_DIR" "$1" "$2" "$3" <<'PYDIAG' || true
+import json
+import sys
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+from devboost_app import config_diagnostics as diagnostics
+source, destination, phase = sys.argv[2:]
+runtime = SimpleNamespace(CONFIG_FILE=destination, __file__=sys.argv[1] + "/run-app.sh")
+try:
+    with open(source, encoding="utf-8") as stream:
+        cfg = json.load(stream)
+    diagnostics.event(runtime, "launcher_config_copy_" + phase, source=source,
+                      state=diagnostics.state(cfg), revision=diagnostics.fingerprint(cfg))
+except Exception as exc:
+    diagnostics.event(runtime, "launcher_config_copy_" + phase, source=source,
+                      error_type=type(exc).__name__)
+PYDIAG
+}
+
 copy_state_if_missing() {
   local name="$1" candidate
   local destination="$STATE_DIR/$name"
   [ -e "$destination" ] && return
   for candidate in "$LEGACY_DIR/app/$name" "$SOURCE_DIR/app/$name"; do
     if [ -f "$candidate" ]; then
+      if [ "$name" = config.json ]; then
+        journal_config_copy "$candidate" "$destination" begin
+      fi
       cp -p "$candidate" "$destination"
+      if [ "$name" = config.json ]; then
+        journal_config_copy "$candidate" "$destination" committed
+      fi
       return
     fi
   done

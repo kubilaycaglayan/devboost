@@ -329,7 +329,12 @@ def load_config():
 
 
 def save_config(cfg):
-    configuration.save_config(sys.modules[__name__], cfg)
+    try:
+        configuration.save_config(sys.modules[__name__], cfg)
+    except Exception as exc:
+        configuration.diagnostics.event(sys.modules[__name__], "config_save_failed",
+                                        error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
+        raise
 
 
 def sort_servers(servers):
@@ -896,7 +901,17 @@ def print_help(*args, **kwargs):
 
 
 def main(*args, **kwargs):
-    return cli.invoke("main", sys.modules[__name__], *args, **kwargs)
+    runtime = sys.modules[__name__]
+    ensure_dirs()
+    configuration.diagnostics.event(runtime, "process_started")
+    configuration.diagnostics.inventory(runtime, "process_started")
+    try:
+        return cli.invoke("main", runtime, *args, **kwargs)
+    except BaseException as exc:
+        configuration.diagnostics.event(runtime, "process_exception", error_type=type(exc).__name__)
+        raise
+    finally:
+        configuration.diagnostics.event(runtime, "process_exited")
 
 
 if __name__ == "__main__":

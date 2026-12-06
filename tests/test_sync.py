@@ -390,7 +390,8 @@ class TestFolderSync(unittest.TestCase):
         self.assertTrue(rows[os.path.join(home, "Documents", "proj")]["local_protected"])
         self.assertFalse(rows["/tmp/plain"]["local_protected"])
 
-    def test_update_sync_refreshes_agent_interval(self):
+    @patch("subprocess.run", return_value=MagicMock(returncode=0))
+    def test_update_sync_refreshes_agent_interval(self, _run):
         sid = self._server_id()
         res = devboost.add_sync(server_ref=sid, local_path="/tmp/a",
                                remote_path="~/b", always=True,

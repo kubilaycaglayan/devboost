@@ -295,6 +295,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
+        route = urllib.parse.urlparse(self.path).path
+        # Only route names; never request bodies, query strings, or cookies.
+        if not re.fullmatch(r"/api/[a-z/-]+", route):
+            route = "other"
+        with configuration.diagnostics.span(_diagnostic_runtime, "api_request", route=route):
+            return self._do_POST()
+
+    def _do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         if path.startswith("/api/") and not self._api_authenticated():
@@ -679,4 +687,5 @@ def make_handler(runtime):
     # The handler remains a normal BaseHTTPRequestHandler subclass, while its
     # endpoint functions are supplied by the legacy runtime during migration.
     globals().update(vars(runtime))
+    globals()["_diagnostic_runtime"] = runtime
     return DashboardHandler

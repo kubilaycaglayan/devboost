@@ -4,6 +4,20 @@ import Darwin
 private let appState = NSString(string: "~/Library/Application Support/DevBoost").expandingTildeInPath
 private let logState = (appState as NSString).appendingPathComponent("logs")
 
+// Native owners and tunnel workers do not import the Python journal.
+// Emit structured lifecycle evidence to their existing stderr log instead.
+private func nativeDiagnostic(_ event: String, _ details: [String: Any] = [:]) {
+    var record: [String: Any] = [
+        "event": event, "time": ISO8601DateFormatter().string(from: Date()),
+        "pid": getpid(), "ppid": getppid()
+    ]
+    for (key, value) in details { record[key] = value }
+    if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]),
+       let line = String(data: data, encoding: .utf8) {
+        fputs("DevBoostDiagnostic " + line + "\n", stderr)
+    }
+}
+
 private func acquireSingleInstanceLock() -> Bool {
     try? FileManager.default.createDirectory(atPath: appState, withIntermediateDirectories: true)
     let lockPath = (appState as NSString).appendingPathComponent("devboost-instance.lock")
@@ -22,13 +36,19 @@ private func acquireSingleInstanceLock() -> Bool {
 enum DevBoostMain {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
+        let mode = args.first == "--tunnel" ? "tunnel" :
+            (args.first == "sync-run" || args.first == "refresh-agents" ? "worker" : "dashboard")
+        nativeDiagnostic("native_started", ["mode": mode])
         if args.first == "sync-run" || args.first == "refresh-agents" {
             exit(runWorker(executable: "/usr/bin/python3", arguments: ["-u", backendScript()] + args))
         }
         if args.first == "--tunnel" {
             exit(runWorker(executable: "/usr/bin/ssh", arguments: Array(args.dropFirst())))
         }
-        guard acquireSingleInstanceLock() else { exit(0) }
+        guard acquireSingleInstanceLock() else {
+            nativeDiagnostic("native_duplicate_instance")
+            exit(0)
+        }
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -711,7 +731,9 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         task.environment = environment
         task.standardOutput = FileHandle.standardOutput
         task.standardError = FileHandle.standardError
-        task.terminationHandler = { _ in
+        task.terminationHandler = { child in
+            nativeDiagnostic("backend_exited", ["child_pid": child.processIdentifier,
+                                               "status": child.terminationStatus])
             if pythonArguments.first == "serve" {
                 DispatchQueue.main.async { NSApp.terminate(nil) }
             }
@@ -719,7 +741,9 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         backend = task
         do {
             try task.run()
+            nativeDiagnostic("backend_started", ["child_pid": task.processIdentifier])
         } catch {
+            nativeDiagnostic("backend_start_failed")
             fputs("DevBoost could not start its backend: \(error)\n", stderr)
             NSApp.terminate(nil)
         }
@@ -750,9 +774,14 @@ private func runWorker(executable: String, arguments: [String]) -> Int32 {
     task.standardError = FileHandle.standardError
     do {
         try task.run()
+        nativeDiagnostic("worker_started", ["child_pid": task.processIdentifier,
+                                             "executable": executable])
         task.waitUntilExit()
+        nativeDiagnostic("worker_exited", ["child_pid": task.processIdentifier,
+                                            "status": task.terminationStatus])
         return task.terminationStatus
     } catch {
+        nativeDiagnostic("worker_start_failed", ["executable": executable])
         fputs("DevBoost worker could not start: \(error)\n", stderr)
         return 1
     }

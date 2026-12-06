@@ -3,4 +3,5 @@
 # Exists so macOS Background Items shows "DevBoost-dashboard" instead of "python3".
 # Scope: only this app's LaunchAgent uses it. Global python3 is untouched.
 # Usage (via launchd): DevBoost-dashboard serve --port <port>
+printf 'DevBoostDiagnostic {"event":"scoped_launcher_exec","pid":%s,"ppid":%s,"executable":"python3"}\n' "$$" "${PPID:-0}" >&2
 exec /usr/bin/python3 "$(dirname "$0")/../devboost.py" "$@"

@@ -6,7 +6,10 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from contextlib import contextmanager
+
+from . import config_diagnostics as diagnostics
 
 
 class _ConfigSnapshot(dict):
@@ -14,6 +17,7 @@ class _ConfigSnapshot(dict):
 
     def __init__(self, data):
         super().__init__(data)
+        self.provenance = diagnostics.provenance()
         self.forward_baseline = copy.deepcopy(self.get("forward_configs", []))
         self.label_baseline = {key: copy.deepcopy(self.get(key, {}))
                                for key in ("labels", "server_labels")}
@@ -23,12 +27,18 @@ class _ConfigSnapshot(dict):
 def _config_file_lock(runtime):
     lock_path = runtime.CONFIG_FILE + ".lock"
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    waiting = time.monotonic()
+    lock_id = diagnostics.uuid.uuid4().hex
+    diagnostics.event(runtime, "config_lock_wait", lock_id=lock_id)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        diagnostics.event(runtime, "config_lock_acquired", lock_id=lock_id,
+                          wait_ms=round((time.monotonic() - waiting) * 1000, 3))
         yield
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+        diagnostics.event(runtime, "config_lock_released", lock_id=lock_id)
 
 
 def _forward_key(row):
@@ -106,6 +116,17 @@ def _write_config_atomic_unlocked(runtime, cfg):
     directory = os.path.dirname(os.path.abspath(runtime.CONFIG_FILE))
     backup = runtime.CONFIG_FILE + ".bak"
     fd, temporary = tempfile.mkstemp(prefix=".config-", suffix=".json", dir=directory)
+    transaction = diagnostics.uuid.uuid4().hex
+    before = None
+    try:
+        with open(runtime.CONFIG_FILE, "r", encoding="utf-8") as current:
+            before = json.load(current)
+    except (OSError, ValueError):
+        pass
+    diagnostics.event(runtime, "config_write_begin", transaction=transaction,
+                      before=diagnostics.state(before), after=diagnostics.state(cfg),
+                      before_revision=diagnostics.fingerprint(before),
+                      after_revision=diagnostics.fingerprint(cfg))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(cfg, handle, indent=2)
@@ -121,7 +142,9 @@ def _write_config_atomic_unlocked(runtime, cfg):
                     backup_handle.flush()
                     os.fsync(backup_handle.fileno())
                 os.replace(backup_temporary, backup)
-            except Exception:
+            except Exception as exc:
+                diagnostics.event(runtime, "config_backup_failed", transaction=transaction,
+                                  error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
                 try:
                     os.close(backup_fd)
                 except OSError:
@@ -131,7 +154,11 @@ def _write_config_atomic_unlocked(runtime, cfg):
                 except OSError:
                     pass
         os.replace(temporary, runtime.CONFIG_FILE)
-    except Exception:
+        diagnostics.event(runtime, "config_write_committed", transaction=transaction,
+                          revision=diagnostics.fingerprint(cfg), state=diagnostics.state(cfg))
+    except Exception as exc:
+        diagnostics.event(runtime, "config_write_failed", transaction=transaction,
+                          error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
         try:
             os.unlink(temporary)
         except OSError:
@@ -168,8 +195,11 @@ def _migrate_legacy_config(runtime):
                     legacy_cfg = json.load(handle)
                 runtime.ensure_dirs()
                 _write_config_atomic(runtime, legacy_cfg)
+                diagnostics.event(runtime, "config_migrated", source=legacy_path)
                 return legacy_path
-            except Exception:
+            except Exception as exc:
+                diagnostics.event(runtime, "config_migration_failed", source=legacy_path,
+                                  error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
                 continue
     return None
 
@@ -188,6 +218,7 @@ def load_config(runtime):
         try:
             with open(runtime.CONFIG_FILE, "r", encoding="utf-8") as handle:
                 cfg = json.load(handle)
+            diagnostics.observe(runtime, cfg, "primary_raw")
             cfg.setdefault("labels", {})
             cfg.setdefault("rules", {})
             cfg.setdefault("docker_labels", _default_docker_labels())
@@ -203,8 +234,12 @@ def load_config(runtime):
                     _write_config_atomic(runtime, cfg)
                 except Exception:
                     pass
+            if changed or sync_changed:
+                diagnostics.event(runtime, "config_normalized", state=diagnostics.state(cfg))
             return _snapshot(cfg)
-        except Exception:
+        except Exception as exc:
+            diagnostics.event(runtime, "config_read_failed", source="primary",
+                              error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
             # A failed read should not turn the next save into a replacement
             # of the user's state with defaults. Recover the previous atomic
             # snapshot when one is available.
@@ -220,11 +255,13 @@ def load_config(runtime):
                 cfg.setdefault("usage_snapshots", {})
                 cfg.setdefault("forward_configs", [])
                 cfg.setdefault("menubar_enabled", True)
+                diagnostics.observe(runtime, cfg, "backup")
                 return _snapshot(cfg)
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.event(runtime, "config_read_failed", source="backup",
+                                  error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
     default_server = runtime.default_server_from_env(order=0)
-    return _snapshot({
+    defaults = _snapshot({
         "labels": {}, "rules": {}, "docker_labels": _default_docker_labels(),
         "history": [], "server_labels": {}, "usage_accounts": [],
         "usage_snapshots": {}, "servers": [default_server],
@@ -234,6 +271,8 @@ def load_config(runtime):
         "active_server_id": default_server.get("id"),
         "last_connected_server_id": default_server.get("id"),
     })
+    diagnostics.observe(runtime, defaults, "defaults")
+    return defaults
 
 
 def save_config(runtime, cfg):
@@ -241,10 +280,16 @@ def save_config(runtime, cfg):
     cfg, _ = runtime.ensure_servers_migrated(cfg)
     cfg, _ = runtime.ensure_syncs_migrated(cfg)
     with _config_file_lock(runtime):
+        diagnostics.event(runtime, "config_save_requested", snapshot=isinstance(cfg, _ConfigSnapshot),
+                          provenance=getattr(cfg, "provenance", None),
+                          baseline=diagnostics.state({"forward_configs": cfg.forward_baseline})
+                          if isinstance(cfg, _ConfigSnapshot) else None,
+                          proposed=diagnostics.state(cfg))
         if isinstance(cfg, _ConfigSnapshot):
             try:
                 with open(runtime.CONFIG_FILE, "r", encoding="utf-8") as handle:
                     latest = json.load(handle)
+                proposed = diagnostics.state(cfg)
                 for key, baseline in cfg.label_baseline.items():
                     cfg[key] = _merge_labels(baseline, cfg.get(key, {}), latest.get(key, {}))
                 cfg["forward_configs"] = _merge_forward_configs(
@@ -252,10 +297,15 @@ def save_config(runtime, cfg):
                     cfg.get("forward_configs", []),
                     latest.get("forward_configs", []),
                 )
-            except (OSError, ValueError, TypeError, AttributeError):
-                pass
+                diagnostics.event(runtime, "config_merge", proposed=proposed,
+                                  latest=diagnostics.state(latest), merged=diagnostics.state(cfg),
+                                  latest_revision=diagnostics.fingerprint(latest))
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                diagnostics.event(runtime, "config_merge_failed", error_type=type(exc).__name__,
+                                  errno=getattr(exc, "errno", None))
         _write_config_atomic_unlocked(runtime, cfg)
         if isinstance(cfg, _ConfigSnapshot):
+            cfg.provenance = diagnostics.provenance()
             cfg.forward_baseline = copy.deepcopy(cfg.get("forward_configs", []))
             cfg.label_baseline = {key: copy.deepcopy(cfg.get(key, {}))
                                   for key in ("labels", "server_labels")}

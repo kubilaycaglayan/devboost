@@ -1,5 +1,8 @@
 """SSH forwarding and LaunchAgent management service."""
 
+from . import config_diagnostics as diagnostics
+
+import inspect
 import glob
 import os
 import plistlib
@@ -24,7 +27,7 @@ class _RuntimeGlobals(dict):
             raise KeyError(key) from exc
 
 
-_FUNCTIONS = ["get_plist_label","get_plist_path","_infer_server_id_for_plist","_resolve_forward_server","_forward_process_belongs_to_server","is_server_reachable","get_listening_ports","_extract_ssh_destination","get_ssh_forwards","get_launchagents","get_launchagents_for_server","_scan_all_agents_raw","get_all_forwards_status","get_servers_status","create_launchagent","restore_always_forward_agents","remove_launchagent","remove_launchagents_for_server","suspend_launchagents_for_server","restore_launchagents_for_server","kill_port_processes","kill_server_processes","add_forward","update_forward_label","remove_forward","toggle_always","clean_orphaned_tunnels"]
+_FUNCTIONS = ["_start_session_forward","get_plist_label","get_plist_path","_infer_server_id_for_plist","_resolve_forward_server","_forward_process_belongs_to_server","is_server_reachable","get_listening_ports","_extract_ssh_destination","get_ssh_forwards","get_launchagents","get_launchagents_for_server","_scan_all_agents_raw","get_all_forwards_status","get_servers_status","create_launchagent","restore_always_forward_agents","remove_launchagent","remove_launchagents_for_server","suspend_launchagents_for_server","restore_launchagents_for_server","kill_port_processes","kill_server_processes","add_forward","update_forward_label","remove_forward","toggle_always","clean_orphaned_tunnels"]
 
 
 def get_plist_label(port, server_id=None):
@@ -518,6 +521,17 @@ def get_all_forwards_status(server_ref=None):
             "conflict_with": owner if (owner is not None and not is_active) else None,
         })
 
+    _diagnostic_status(sid, {
+        "server_id": sid, "runtime_active": runtime_active,
+        "configured": diagnostics.state(cfg)["forwards"],
+        "agents": [{"port": port, "path": agent.get("path"), "label": agent.get("label")}
+                   for port, agent in agents.items()],
+        "processes": [{key: proc.get(key) for key in
+                       ("pid", "local_port", "remote_port", "is_listening")} for proc in ssh_procs],
+        "visible": [{key: row.get(key) for key in
+                     ("local_port", "remote_port", "active", "always", "pid", "orphans", "conflict")}
+                    for row in results],
+    })
     return {
         "server_id": sid,
         "server_name": server.get("name") or server.get("ssh_host"),
@@ -685,7 +699,9 @@ def restore_always_forward_agents():
             try:
                 create_launchagent(port, remote_port, server_ref=sid)
                 repaired += 1
-            except Exception:
+            except Exception as exc:
+                _diagnostic_event("forward_restore_failed", server_id=sid, local_port=port,
+                                  error_type=type(exc).__name__)
                 # Keep startup resilient if a server is temporarily unreachable
                 # or a conflicting local port prevents one job from loading.
                 continue
@@ -800,7 +816,7 @@ def kill_port_processes(local_port, server_ref=None):
     for p in ssh_procs:
         if p["local_port"] == local_port:
             try:
-                os.kill(p["pid"], signal.SIGKILL)
+                _diagnostic_kill(p["pid"], signal.SIGKILL)
                 killed += 1
             except OSError:
                 pass
@@ -812,7 +828,7 @@ def kill_server_processes(server):
     killed = 0
     for p in procs:
         try:
-            os.kill(p["pid"], signal.SIGKILL)
+            _diagnostic_kill(p["pid"], signal.SIGKILL)
             killed += 1
         except OSError:
             pass
@@ -899,7 +915,7 @@ def clean_orphaned_tunnels(server_ref=None):
     for p in ssh_procs:
         if not p["is_listening"]:
             try:
-                os.kill(p["pid"], signal.SIGKILL)
+                _diagnostic_kill(p["pid"], signal.SIGKILL)
                 killed += 1
             except OSError:
                 pass
@@ -909,8 +925,16 @@ def clean_orphaned_tunnels(server_ref=None):
 def _bound_functions(runtime):
     base = dict(globals())
     namespace = _RuntimeGlobals(runtime, base)
+    namespace["subprocess"] = diagnostics.ForwardCommands(runtime, subprocess)
+    namespace["_diagnostic_status"] = lambda sid, details: diagnostics.changed(
+        runtime, "forward_status_changed", sid, details)
+    namespace["_diagnostic_kill"] = lambda pid, sig: diagnostics.signal_process(runtime, pid, sig)
+    namespace["_diagnostic_event"] = lambda kind, **details: diagnostics.event(runtime, kind, **details)
     for name in _FUNCTIONS:
         original = base[name]
+        if not isinstance(original, types.FunctionType):
+            namespace[name] = original
+            continue
         namespace[name] = types.FunctionType(
             original.__code__, namespace, original.__name__,
             original.__defaults__, original.__closure__,
@@ -930,4 +954,29 @@ def _bound_functions(runtime):
 
 def invoke(name, runtime, *args, **kwargs):
     namespace = _bound_functions(runtime)
-    return namespace[name](*args, **kwargs)
+    observed = name not in {"get_plist_label", "get_plist_path", "_infer_server_id_for_plist",
+                            "is_server_reachable", "get_listening_ports", "_extract_ssh_destination",
+                            "get_ssh_forwards", "get_launchagents", "get_launchagents_for_server",
+                            "_scan_all_agents_raw", "get_all_forwards_status", "get_servers_status"}
+    details = {}
+    try:
+        bound = inspect.signature(namespace[name]).bind_partial(*args, **kwargs).arguments
+        for key in ("local_port", "remote_port", "always", "make_always"):
+            if key in bound and isinstance(bound[key], (int, bool, type(None))):
+                details[key] = bound[key]
+        server_ref = bound.get("server_ref")
+        if isinstance(server_ref, str):
+            details["server_id"] = server_ref
+        elif isinstance(bound.get("server"), dict):
+            details["server_id"] = bound["server"].get("id")
+    except (ValueError, TypeError):
+        pass
+    if observed:
+        with diagnostics.span(runtime, "forward_operation", action=name, **details):
+            return namespace[name](*args, **kwargs)
+    try:
+        return namespace[name](*args, **kwargs)
+    except Exception as exc:
+        diagnostics.event(runtime, "forward_query_failed", action=name,
+                          error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
+        raise

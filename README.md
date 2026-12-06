@@ -201,3 +201,51 @@ the user-owned DevBoost `.env`, never in this repository.
 
 Please open an issue or pull request with improvements, bug reports, tests, or
 ideas. Contributions are welcome.
+
+### Diagnosing disappearing port forwards
+
+DevBoost automatically writes `config.json.diagnostics.jsonl` beside the active
+`config.json` (including when `DEVBOOST_APP_DIR` overrides the state directory).
+The journal records config save requests, concurrent merge inputs/results, atomic
+write attempts and commits, read failures, backup/default recovery, and changes
+observed on reads. Each event includes UTC time, process and thread identity,
+code/config paths, and the caller stack. Forward ports, server IDs, connection
+state, and config revision hashes distinguish deleted records from a changed
+server selection or a different runtime/state directory. Unchanged polling reads
+are suppressed; writes remain recorded.
+
+After a disappearance, preserve the journal and its `.1` through `.4` rotations
+from the affected state directory, plus `config.json.bak`, before further edits.
+Compare `config_write_begin` with its matching `config_write_committed` transaction,
+and inspect `config_merge` and the caller stack to identify the writer. An observed
+change without a matching write may come from another runtime or external writer.
+The journal contains only selected forward/connection fields, never full configs,
+labels, SSH destinations, credentials, or command arguments. Treat server IDs and
+local paths as private when sharing it. Files are created with owner-only access;
+the journal rotates at 2 MiB with four backups. Diagnostic I/O failures do not
+prevent normal saves. It does not identify external programs that edit the file
+or capture changes that occur entirely between DevBoost reads.
+
+Process entries also include code revision hashes and process start timestamps;
+save requests identify the snapshot and process that loaded it. The launcher
+journals legacy config copies before and after copying. Journal failures emit a
+once-per-process/path warning to stderr (the normal app log for detached runs).
+All participating runtimes must use the updated code; old binaries and external
+writers cannot supply caller identity to this journal.
+
+Diagnostics also correlate POST request routes (without bodies, cookies, or query
+strings) with forward operations and persistence events. They record config-lock
+wait/acquire/release, SSH and launchctl command outcomes, requested process kills,
+and changes in each server view's configured ports, agent paths, SSH PIDs, listener
+state, and visible rows. A read-only process census at Python command startup and
+after detected record loss captures Python/DevBoost/SSH/rsync PIDs, parent PIDs,
+and executable paths, without command arguments. A census is a point-in-time
+snapshot; it cannot identify an external writer that already exited.
+
+Python commands journal startup and normal/exception exits. The native launcher
+logs structured `DevBoostDiagnostic` lines for native startup, duplicate-instance
+rejection, backend and tunnel/sync worker spawn/exit/failure to existing stderr
+logs (the app log or each forward agent's `.err` log). Forced termination can
+prevent exit events. Rebuild/relaunch the packaged app and replace old workers
+through the normal launcher workflow to activate this coverage. Merely editing
+the checkout does not instrument processes already running from an older bundle.
