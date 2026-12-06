@@ -7,6 +7,7 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import devboost
+from devboost_app.forwarding import _session_forward_args
 
 
 class TestServerLifecycle(unittest.TestCase):
@@ -125,19 +126,67 @@ class TestServerLifecycle(unittest.TestCase):
     def test_multiple_servers_can_be_connected_independently(self):
         first = devboost.load_config()["servers"][0]
         second = devboost.add_server("staging.example", "Staging")
-        with patch.object(devboost, "restore_launchagents_for_server"), \
-                patch.object(devboost, "restore_sync_agents_for_server"), \
-                patch.object(devboost, "suspend_launchagents_for_server"), \
-                patch.object(devboost, "suspend_sync_agents_for_server"), \
-                patch.object(devboost, "kill_server_processes"):
+        with patch.object(devboost, "restore_launchagents_for_server") as restore_forwards, \
+                patch.object(devboost, "restore_sync_agents_for_server") as restore_syncs, \
+                patch.object(devboost, "suspend_launchagents_for_server") as suspend_forwards, \
+                patch.object(devboost, "suspend_sync_agents_for_server") as suspend_syncs, \
+                patch.object(devboost, "kill_server_processes") as kill:
             devboost.set_server_connected(second["id"], True)
+            self.assertEqual(restore_forwards.call_args.args[0]["id"], second["id"])
+            restore_syncs.assert_called_once_with(second["id"])
             cfg = devboost.load_config()
             self.assertEqual(set(cfg["connected_server_ids"]), {first["id"], second["id"]})
             devboost.set_server_connected(first["id"], False)
+            self.assertEqual(suspend_forwards.call_args.args[0]["id"], first["id"])
+            self.assertEqual(kill.call_args.args[0]["id"], first["id"])
+            suspend_syncs.assert_called_once_with(first["id"])
             cfg = devboost.load_config()
             self.assertEqual(cfg["connected_server_ids"], [second["id"]])
             self.assertTrue(devboost.is_server_connected(cfg, second["id"]))
             self.assertFalse(devboost.is_server_connected(cfg, first["id"]))
+
+    def test_disconnect_reports_cleanup_failure_and_continues(self):
+        server = devboost.load_config()["servers"][0]
+        with patch.object(devboost, "suspend_launchagents_for_server",
+                          side_effect=OSError("unload failed")), \
+                patch.object(devboost, "kill_server_processes"), \
+                patch.object(devboost, "suspend_sync_agents_for_server") as suspend_syncs:
+            result = devboost.set_server_connected(server["id"], False)
+        suspend_syncs.assert_called_once_with(server["id"])
+        self.assertFalse(result["ok"])
+        self.assertIn("unload failed", result["message"])
+        self.assertFalse(devboost.is_server_connected(devboost.load_config(), server["id"]))
+
+    def test_startup_suspends_disconnected_servers_before_restoring_connected(self):
+        connected = devboost.load_config()["servers"][0]
+        disconnected = devboost.add_server("staging")
+        operations = []
+        with patch.object(devboost, "suspend_launchagents_for_server",
+                          side_effect=lambda server: operations.append(("suspend", server["id"]))), \
+                patch.object(devboost, "kill_server_processes"), \
+                patch.object(devboost, "suspend_sync_agents_for_server"), \
+                patch.object(devboost, "restore_launchagents_for_server",
+                             side_effect=lambda server: operations.append(("restore", server["id"]))), \
+                patch.object(devboost, "restore_sync_agents_for_server"):
+            self.assertEqual(devboost.enforce_server_runtime_state(), [connected["id"]])
+        self.assertEqual(operations, [("suspend", disconnected["id"]),
+                                      ("restore", connected["id"])])
+
+    def test_stop_session_tunnels_requires_saved_rule_and_exact_command(self):
+        cfg = devboost.load_config()
+        server = cfg["servers"][0]
+        cfg["forward_configs"] = [
+            {"server_id": server["id"], "local_port": 3030, "remote_port": 3031,
+             "always": False}
+        ]
+        devboost.save_config(cfg)
+        owned = " ".join(_session_forward_args(server, 3030, 3031))
+        unconfigured = " ".join(_session_forward_args(server, 4040, 4041))
+        manual = f"ssh -N -L 3030:127.0.0.1:3031 {server['ssh_host']}"
+        with patch("subprocess.run") as run, patch("os.kill") as kill:
+            run.return_value.stdout = f"21 {owned}\n22 {unconfigured}\n23 {manual}\n"
+            self.assertEqual(devboost.kill_server_processes(server), 1)
+        kill.assert_called_once_with(21, 9)
 
     def test_background_save_keeps_newer_connection_state(self):
         cfg = devboost.load_config()

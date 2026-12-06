@@ -756,51 +756,47 @@ def suspend_launchagents_for_server(server):
         raise OSError(" | ".join(failures))
 
 def restore_launchagents_for_server(server):
-    """Reload a server's previously configured persistent agents."""
-    occupied = set()
-    try:
-        cfg = load_config()
-        for proc in get_ssh_forwards():
-            if proc.get("is_listening") and not _forward_process_belongs_to_server(
-                    proc.get("ssh_dest"), server, cfg):
-                occupied.add(proc.get("local_port"))
-    except Exception:
-        occupied = set()
-    for _port, agent in get_launchagents_for_server(server).items():
-        if _port in occupied:
-            continue
-        try:
-            subprocess.run(["launchctl", "load", "-w", agent["path"]],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
-    # Recreate session (Once) forwards that were running before disconnect.
+    """Reconcile saved forwards and resume suspended Once forwards."""
     cfg = load_config()
+    sid = server["id"]
+    if not is_server_connected(cfg, sid):
+        return
+    failures = []
+    changed = False
     for item in cfg.get("forward_configs", []):
-        if not isinstance(item, dict) or item.get("server_id") != server.get("id"):
+        if not isinstance(item, dict) or item.get("server_id") != sid:
             continue
-        if item.get("always") or not item.get("resume_on_connect"):
-            continue
+        port = item.get("local_port")
+        remote_port = item.get("remote_port")
         try:
-            if int(item.get("local_port")) in occupied:
-                continue
-            _start_session_forward(server, item.get("local_port"), item.get("remote_port"))
-            item["running"] = True
-            item["resume_on_connect"] = False
-        except Exception:
-            pass
-    save_config(cfg)
+            if item.get("always"):
+                create_launchagent(port, remote_port, server_ref=sid)
+            elif item.get("resume_on_connect"):
+                _start_session_forward(server, port, remote_port)
+                item["running"] = True
+                item["resume_on_connect"] = False
+                changed = True
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            failures.append(f"Port {port}: {exc}")
+    if changed:
+        save_config(cfg)
+    if failures:
+        raise OSError(" | ".join(failures))
 
-def _start_session_forward(server, local_port, remote_port=None):
+def _session_forward_args(server, local_port, remote_port=None):
     remote_port = remote_port if remote_port is not None else local_port
-    subprocess.run([
+    return [
         "/usr/bin/ssh", "-fN", "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=3", "-o", "ExitOnForwardFailure=yes",
         "-o", "BatchMode=yes",
         "-L", f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}",
         "-L", f"[::1]:{local_port}:127.0.0.1:{remote_port}",
         server.get("ssh_host"),
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ]
+
+def _start_session_forward(server, local_port, remote_port=None):
+    subprocess.run(_session_forward_args(server, local_port, remote_port),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 def kill_port_processes(local_port, server_ref=None):
     if server_ref is None:
@@ -818,16 +814,42 @@ def kill_port_processes(local_port, server_ref=None):
                 pass
     return killed
 
-def kill_server_processes(server):
-    procs = get_ssh_forwards(server=server if isinstance(server, dict) else None,
-                             server_id=None if isinstance(server, dict) else server)
+def kill_server_processes(server, forward_configs=None):
+    cfg = load_config()
+    if not isinstance(server, dict):
+        server = get_server(cfg, server)
+    if not server:
+        return 0
+    if forward_configs is None:
+        forward_configs = cfg.get("forward_configs", [])
+    # Persistent jobs belong to launchd. A detached Once tunnel can be
+    # recognized across dashboard restarts by its full command and saved rule.
+    commands = {
+        " ".join(_session_forward_args(server, item["local_port"], item.get("remote_port")))
+        for item in forward_configs
+        if isinstance(item, dict) and item.get("server_id") == server["id"]
+        and not item.get("always") and item.get("local_port") is not None
+    }
+    if not commands:
+        return 0
+    result = subprocess.run(["ps", "-ww", "-x", "-o", "pid=,command="],
+                            capture_output=True, text=True, check=True)
     killed = 0
-    for p in procs:
+    failures = []
+    for line in result.stdout.splitlines():
+        parts = line.split(maxsplit=1)
+        if len(parts) != 2 or parts[1].rstrip() not in commands:
+            continue
+        pid = int(parts[0])
         try:
-            _diagnostic_kill(p["pid"], signal.SIGKILL)
+            _diagnostic_kill(pid, signal.SIGKILL)
             killed += 1
-        except OSError:
+        except ProcessLookupError:
             pass
+        except OSError as exc:
+            failures.append(f"SSH process {pid}: {exc}")
+    if failures:
+        raise OSError(" | ".join(failures))
     return killed
 
 def add_forward(local_port, remote_port=None, label="", always=False, server_ref=None):

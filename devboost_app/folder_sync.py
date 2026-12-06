@@ -223,13 +223,18 @@ def suspend_sync_agents_for_server(server_id):
 
 def restore_sync_agents_for_server(server_id):
     cfg = load_config()
+    if not is_server_connected(cfg, server_id):
+        return
+    failures = []
     for sync in get_syncs_for_server(cfg, server_id):
         if not sync.get("always") or not sync.get("id"):
             continue
         try:
             create_sync_agent(sync)
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            failures.append(f"Sync {sync['id']}: {exc}")
+    if failures:
+        raise OSError(" | ".join(failures))
 
 def restore_packaged_forward_agents():
     """Move legacy DevBoost tunnel agents to the packaged app launcher."""

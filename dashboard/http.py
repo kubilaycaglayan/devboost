@@ -482,7 +482,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             cfg = load_config()
             self._send_json({"ok": True, **result,
                              "active_server_id": cfg.get("active_server_id") or "",
-                             "last_connected_server_id": cfg.get("last_connected_server_id") or ""})
+                             "last_connected_server_id": cfg.get("last_connected_server_id") or ""},
+                            status=500 if result.get("ok") is False else 200)
         elif path == "/api/local-ports/kill":
             pid = body.get("pid")
             if pid is None:
