@@ -16,12 +16,45 @@ import uuid
 
 MAX_BYTES = 2 * 1024 * 1024
 BACKUPS = 4
+LOCK_TIMEOUT = 0.25
 _PROCESS = uuid.uuid4().hex
 _LOCK = threading.Lock()
 _OBSERVED = {}
 _WARNED = set()
 _CONTEXT = threading.local()
 _STARTED = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _after_fork():
+    # No child may reuse a parent's locked mutex, correlation, or process token.
+    global _LOCK, _CONTEXT, _PROCESS, _STARTED, _OBSERVED, _WARNED
+    _LOCK = threading.Lock()
+    _CONTEXT = threading.local()
+    _PROCESS = uuid.uuid4().hex
+    _STARTED = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    _OBSERVED = {}
+    _WARNED = set()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
+@contextmanager
+def _journal_lock(fd):
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("journal lock busy")
+            time.sleep(0.005)
+    try:
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 @functools.lru_cache(maxsize=16)
@@ -51,6 +84,14 @@ def state(cfg):
                      for row in rows] if isinstance(rows, list) else {"invalid_type": type(rows).__name__},
         "server_ids": [row.get("id") for row in cfg.get("servers", []) if isinstance(row, dict)]
                       if isinstance(cfg.get("servers", []), list) else [],
+        "legacy_label_ports": sorted(str(key) for key in cfg.get("labels", {}))
+                              if isinstance(cfg.get("labels", {}), dict) else [],
+        "server_label_ports": {
+            str(sid): sorted(str(port) for port in labels)
+            for sid, labels in cfg.get("server_labels", {}).items() if isinstance(labels, dict)
+        } if isinstance(cfg.get("server_labels", {}), dict) else {},
+        "legacy_rule_ports": sorted(str(key) for key in cfg.get("rules", {}))
+                             if isinstance(cfg.get("rules", {}), dict) else [],
         "connected_server_ids": cfg.get("connected_server_ids"),
         "active_server_id": cfg.get("active_server_id"),
     }
@@ -84,28 +125,44 @@ def event(runtime, kind, **details):
         with _LOCK:
             fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-                if os.path.exists(path) and os.path.getsize(path) + len(payload) > MAX_BYTES:
-                    for index in range(BACKUPS, 0, -1):
-                        source = path if index == 1 else path + "." + str(index - 1)
-                        if os.path.exists(source):
-                            os.replace(source, path + "." + str(index))
-                with os.fdopen(os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600), "ab") as stream:
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                with _journal_lock(fd):
+                    _append_record(path, payload)
             finally:
                 os.close(fd)
+        return True
     except Exception as exc:
-        # A journal failure must be visible in the normal app log too.
-        warning_key = (os.getpid(), os.path.abspath(runtime.CONFIG_FILE))
-        if warning_key not in _WARNED:
-            _WARNED.add(warning_key)
-            try:
-                print("DevBoost diagnostics unavailable for " + warning_key[1] +
-                      " (" + type(exc).__name__ + "); persistence continues", file=sys.stderr)
-            except Exception:
-                pass
+        _warn(runtime, exc, locals().get("payload"))
+        return False
+
+
+def _append_record(path, payload):
+    if os.path.exists(path) and os.path.getsize(path) + len(payload) > MAX_BYTES:
+        for index in range(BACKUPS, 0, -1):
+            source = path if index == 1 else path + "." + str(index - 1)
+            if os.path.exists(source):
+                os.replace(source, path + "." + str(index))
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600), "ab") as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _warn(runtime, exc, payload=None):
+    # Fall back to the existing stderr log when the journal cannot accept data.
+    warning_key = (os.getpid(), os.path.abspath(runtime.CONFIG_FILE))
+    if warning_key not in _WARNED:
+        _WARNED.add(warning_key)
+        try:
+            print("DevBoost diagnostics unavailable for " + warning_key[1] +
+                  " (" + type(exc).__name__ + "); persistence continues", file=sys.stderr)
+        except Exception:
+            pass
+
+    if payload is not None:
+        try:
+            print("DevBoostDiagnostic " + payload.decode().rstrip("\n"), file=sys.stderr)
+        except Exception:
+            pass
 
 
 def observe(runtime, cfg, source):
@@ -118,9 +175,11 @@ def observe(runtime, cfg, source):
             previous = _OBSERVED.get(key)
             if previous and previous[0] == signature:
                 return
-            _OBSERVED[key] = (signature, current)
-        event(runtime, "config_observed", source=source, state=current,
+        recorded = event(runtime, "config_observed", source=source, state=current,
               previous_state=previous[1] if previous else None, revision=fingerprint(cfg))
+        if recorded:
+            with _LOCK:
+                _OBSERVED[key] = (signature, current)
         if previous and isinstance(previous[1].get("forwards"), list) and isinstance(current.get("forwards"), list):
             before = {(str(row.get("server_id")), str(row.get("local_port"))) for row in previous[1]["forwards"]}
             after = {(str(row.get("server_id")), str(row.get("local_port"))) for row in current["forwards"]}
@@ -138,8 +197,9 @@ def changed(runtime, category, identity, details):
         with _LOCK:
             if _OBSERVED.get(key) == signature:
                 return
-            _OBSERVED[key] = signature
-        event(runtime, category, **details)
+        if event(runtime, category, **details):
+            with _LOCK:
+                _OBSERVED[key] = signature
     except Exception:
         pass
 
@@ -156,7 +216,17 @@ class ForwardCommands:
 
     def run(self, command, *args, **kwargs):
         executable = os.path.basename(command[0]) if isinstance(command, (list, tuple)) and command else ""
-        if executable not in {"ssh", "launchctl", "DevBoost"}:
+        if executable in {"ps", "lsof"}:
+            try:
+                result = self.delegate.run(command, *args, **kwargs)
+                changed(self.runtime, "forward_discovery_outcome", executable,
+                        {"executable": executable, "returncode": result.returncode})
+                return result
+            except Exception as exc:
+                event(self.runtime, "forward_discovery_failed", executable=executable,
+                      error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
+                raise
+        if executable not in {"ssh", "launchctl", "DevBoost", "DevBoost-tunnel", "DevBoost-dashboard"}:
             return self.delegate.run(command, *args, **kwargs)
         operation = uuid.uuid4().hex
         verb = command[1] if executable == "launchctl" and len(command) > 1 else None

@@ -249,3 +249,15 @@ logs (the app log or each forward agent's `.err` log). Forced termination can
 prevent exit events. Rebuild/relaunch the packaged app and replace old workers
 through the normal launcher workflow to activate this coverage. Merely editing
 the checkout does not instrument processes already running from an older bundle.
+
+If the journal lock stays busy for 250 ms or a journal write fails, the complete
+structured event falls back to stderr with the `DevBoostDiagnostic` prefix;
+unchanged-state suppression only advances after a successful journal append so
+failed observations are retried. Forked Python children reset their process
+identity, inherited logging mutex, and request context. Listener/process discovery
+(`lsof`/`ps`) records exit-code changes and exceptions, distinguishing a failed
+scan from an empty result. Scoped `DevBoost-tunnel` and `DevBoost-dashboard`
+commands are included in command-outcome tracing.
+Legacy and server-specific label/rule port keys are recorded without label text,
+so disappearance of a legacy label-only port is observable even when the
+`forward_configs` list itself never changes.
