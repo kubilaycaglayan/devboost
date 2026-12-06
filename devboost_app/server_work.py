@@ -15,6 +15,7 @@ class ServerDisconnected(OSError):
 
 
 _operation = ContextVar("server_operation", default=None)
+_transitions = ContextVar("server_transitions", default=())
 
 
 @contextmanager
@@ -38,8 +39,19 @@ def _lock(directory, server_id, kind, mode=fcntl.LOCK_EX, timeout=None):
         yield
 
 
+@contextmanager
 def transition(directory, server_id):
-    return _lock(directory, server_id, "transition")
+    current = _transitions.get()
+    key = (directory, server_id)
+    if key in current:
+        yield
+        return
+    with _lock(directory, server_id, "transition"):
+        token = _transitions.set((*current, key))
+        try:
+            yield
+        finally:
+            _transitions.reset(token)
 
 
 def start_gate(directory, server_id):

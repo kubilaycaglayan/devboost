@@ -170,7 +170,7 @@ LEGACY_CONFIG_FILES = [
 BIN_DIR = os.path.join(CODE_DIR, "bin")
 DASHBOARD_WRAPPER_NAME = "DevBoost-dashboard"
 TUNNEL_WRAPPER_NAME = "DevBoost-tunnel"
-LAUNCH_AGENTS_DIR = os.path.expanduser("~/Library/LaunchAgents")
+LAUNCH_AGENTS_DIR = os.path.expanduser(os.getenv("DEVBOOST_LAUNCH_AGENTS_DIR", "~/Library/LaunchAgents"))
 LOG_DIR = os.path.expanduser(_env("DEVBOOST_LOG_DIR", "PORT_TRACKER_LOG_DIR",
                                  os.path.join(APP_DIR, "logs")))
 SSH_CONFIG_PATH = os.path.expanduser("~/.ssh/config")
@@ -839,14 +839,15 @@ class ReusableHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def reconcile_server_jobs():
+    restore_packaged_forward_agents()
+    enforce_server_runtime_state()
+    restore_always_forward_agents(restore=False)
+    folder_sync.invoke("prune_stale_sync_agents", sys.modules[__name__])
+
+
 def serve(port=DEFAULT_DASHBOARD_PORT):
-    # Persistent agents execute the app's native launcher. Reconcile them on
-    # each packaged-app start so an update repairs stale launchd jobs and
-    # removes plist-only forwards.
-    if get_packaged_app_executable():
-        restore_packaged_forward_agents()
-        enforce_server_runtime_state()
-        restore_always_forward_agents()
+    reconcile_server_jobs()
     server = ReusableHTTPServer(("127.0.0.1", port), DashboardHandler)
     # The dashboard controls local SSH, sync, Docker, and process-management
     # operations. A fresh per-launch token prevents unrelated local web/API

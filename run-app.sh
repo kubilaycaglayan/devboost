@@ -134,7 +134,6 @@ if [ -n "$native_pids" ]; then
 fi
 
 "$SOURCE_DIR/build-app.sh"
-"$APP_PATH/Contents/MacOS/DevBoost" refresh-agents
 
 # Retire the legacy dashboard before taking its port. The packaged app is now
 # the only dashboard runtime; persistent sync workers are recreated from state.

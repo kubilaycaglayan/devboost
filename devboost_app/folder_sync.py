@@ -19,7 +19,7 @@ import time
 import types
 import uuid
 
-from . import launch_agents, server_work
+from . import config_diagnostics, launch_agents, server_work
 
 SYNC_DIRECTIONS = ("two-way", "push", "pull")
 SYNC_DEFAULT_DIRECTION = "two-way"
@@ -43,7 +43,8 @@ class _RuntimeGlobals(dict):
 
 _FUNCTIONS = ["ensure_syncs_migrated","get_sync","get_syncs_for_server","get_sync_plist_label","get_sync_plist_path","get_sync_executable_args","_scan_sync_agents_raw","create_sync_agent","restore_auto_sync_agents","restore_sync_agents_for_server","suspend_sync_agents_for_server","restore_packaged_forward_agents","remove_sync_agent","remove_sync_agents_for_server","_ssh_remote_cmd","_ensure_remote_dir","check_rsync_prereqs","run_sync","_run_sync_unlocked","add_sync","remove_sync_entry","toggle_sync_always","update_sync","get_syncs_status","record_folder_history","get_folder_history","browse_local","browse_remote","_validate_new_folder_name","mkdir_local","mkdir_remote"]
 _PATCHABLE_COLLABORATORS = {"_ssh_remote_cmd", "_ensure_remote_dir", "check_rsync_prereqs", "build_rsync_commands", "explain_rsync_output"}
-_FUNCTIONS.extend(("_execute_sync", "_browse_remote", "_mkdir_remote"))
+_FUNCTIONS.extend(("_execute_sync", "_browse_remote", "_mkdir_remote", "_create_sync_agent",
+                   "_add_sync", "prune_stale_sync_agents"))
 
 
 def ensure_syncs_migrated(cfg):
@@ -173,6 +174,17 @@ def _scan_sync_agents_raw():
 
 def create_sync_agent(sync):
     """Installs/refreshes the persistent LaunchAgent for an Auto sync."""
+    server_id = sync["server_id"]
+    with server_work.transition(CONFIG_DIR, server_id):
+        cfg = load_config()
+        current = get_sync(cfg, sync["id"])
+        if (not current or current.get("server_id") != server_id or not current.get("always")
+                or not is_server_connected(cfg, server_id)):
+            return None
+        return _create_sync_agent(current)
+
+
+def _create_sync_agent(sync):
     sid = sync.get("id")
     interval = max(SYNC_MIN_INTERVAL, min(SYNC_MAX_INTERVAL, int(sync.get("interval", SYNC_DEFAULT_INTERVAL))))
     plist_path = get_sync_plist_path(sid)
@@ -263,24 +275,56 @@ def restore_packaged_forward_agents():
                 # Only rewrite DevBoost's own wrapper; never touch another app's SSH agent.
                 if not already_packaged and os.path.basename(args[0]) != TUNNEL_WRAPPER_NAME:
                     continue
-                tunnel_args = args[1:] if not already_packaged else args[1:]
-                if tunnel_args and tunnel_args[0] == "--tunnel":
+                tunnel_args = args[1:]
+                match = re.search(r"-(\d+)\.plist$", plist_path)
+                if not match or not tunnel_args:
                     continue
-                data["ProgramArguments"] = [packaged, "--tunnel"] + tunnel_args
-                for key in ("StandardOutPath", "StandardErrorPath"):
-                    previous = data.get(key, "")
-                    if os.path.basename(previous).startswith("devboost-forward-"):
-                        data[key] = os.path.join(LOG_DIR, os.path.basename(previous))
-                subprocess.run(["launchctl", "unload", "-w", plist_path],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                with open(plist_path, "wb") as f:
-                    plistlib.dump(data, f)
-                subprocess.run(["launchctl", "load", "-w", plist_path],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                migrated += 1
-            except Exception:
-                continue
+                port = int(match.group(1))
+                server_id = _infer_server_id_for_plist(data, tunnel_args[-1], port)
+                if not server_id:
+                    continue
+                with server_work.transition(CONFIG_DIR, server_id):
+                    cfg = load_config()
+                    if not is_server_connected(cfg, server_id):
+                        launch_agents.suspend(plist_path, data["Label"])
+                        continue
+                    saved = any(item.get("server_id") == server_id
+                                and item.get("local_port") == port and item.get("always")
+                                for item in cfg.get("forward_configs", []))
+                    if not saved or plist_path != get_plist_path(port, server_id):
+                        launch_agents.suspend(plist_path, data["Label"])
+                        continue
+                    if tunnel_args[0] == "--tunnel":
+                        continue
+                    _migrate_forward_agent(plist_path, data, packaged, tunnel_args, LOG_DIR)
+                    migrated += 1
+            except (OSError, ValueError, KeyError, plistlib.InvalidFileException) as exc:
+                _agent_diagnostic("forward_migration_failed", plist_path, exc)
     return migrated
+
+
+def _migrate_forward_agent(path, data, packaged, tunnel_args, log_dir):
+    data["ProgramArguments"] = [packaged, "--tunnel"] + tunnel_args
+    for key in ("StandardOutPath", "StandardErrorPath"):
+        previous = data.get(key, "")
+        if os.path.basename(previous).startswith("devboost-forward-"):
+            data[key] = os.path.join(log_dir, os.path.basename(previous))
+    launch_agents.reconcile(path, data)
+
+
+def prune_stale_sync_agents():
+    cfg = load_config()
+    saved = {get_sync_plist_label(item["id"]) for item in cfg.get("syncs", []) if item.get("id")}
+    for sync_id, agent in _scan_sync_agents_raw().items():
+        label = agent["label"]
+        args = agent["data"].get("ProgramArguments", [])
+        if label in saved or label != get_sync_plist_label(sync_id) or args[-2:] != ["sync-run", sync_id]:
+            continue
+        try:
+            launch_agents.suspend(agent["path"], label)
+            os.unlink(agent["path"])
+        except OSError as exc:
+            _agent_diagnostic("stale_sync_cleanup_failed", agent["path"], exc)
 
 def remove_sync_agent(sync_id):
     plist_path = get_sync_plist_path(sync_id)
@@ -482,9 +526,26 @@ def add_sync(server_ref=None, local_path="", remote_path="", direction="two-way"
              mirror=False, always=False, interval=SYNC_DEFAULT_INTERVAL, run_now=True,
              label=""):
     """Creates a sync entry, installs agent if Auto, optionally runs once now."""
-    cfg = load_config()
-    server = resolve_server(cfg, server_ref)
-    sid = server.get("id")
+    server = resolve_server(load_config(), server_ref)
+    sid = server["id"]
+    with server_work.transition(CONFIG_DIR, sid):
+        cfg = load_config()
+        if not is_server_connected(cfg, sid):
+            raise ValueError(f"Server '{sid}' is disconnected")
+        result = _add_sync(cfg, sid, local_path, remote_path, direction,
+                           mirror, always, interval, label)
+    if run_now and result.get("ok"):
+        sync_id = result["sync"]["id"]
+        res = run_sync(sync_id)
+        current = get_sync(load_config(), sync_id)
+        if current:
+            result["sync"] = dict(current)
+        result.update(run=res, message=res.get("message", result["message"]),
+                      ok=bool(res.get("ok")))
+    return result
+
+
+def _add_sync(cfg, sid, local_path, remote_path, direction, mirror, always, interval, label):
     local, remote = validate_sync_paths(local_path, remote_path)
     direction = (direction or SYNC_DEFAULT_DIRECTION).strip().lower()
     if direction not in SYNC_DIRECTIONS:
@@ -534,31 +595,14 @@ def add_sync(server_ref=None, local_path="", remote_path="", direction="two-way"
         os.makedirs(os.path.expanduser(local), exist_ok=True)
     except Exception:
         pass
-    if sync.get("always"):
-        try:
+    try:
+        if sync.get("always"):
             create_sync_agent(sync)
-        except Exception:
-            pass
-    else:
-        try:
+        else:
             remove_sync_agent(sync.get("id"))
-        except Exception:
-            pass
-    result = {"ok": True, "sync": dict(sync), "message": "Folder sync added"}
-    if run_now:
-        res = run_sync(sync.get("id"))
-        # Re-read for fresh last_sync/status after the run.
-        try:
-            cfg2 = load_config()
-            sync2 = get_sync(cfg2, sync.get("id"))
-            if sync2:
-                result["sync"] = dict(sync2)
-        except Exception:
-            pass
-        result["run"] = res
-        result["message"] = res.get("message", result["message"])
-        result["ok"] = bool(res.get("ok"))
-    return result
+    except OSError as exc:
+        return {"ok": False, "sync": dict(sync), "message": str(exc)}
+    return {"ok": True, "sync": dict(sync), "message": "Folder sync added"}
 
 def remove_sync_entry(sync_id):
     cfg = load_config()
@@ -894,6 +938,9 @@ def _mkdir_remote(ssh_host, parent, clean):
 def _bound_functions(runtime):
     base = dict(globals())
     namespace = _RuntimeGlobals(runtime, base)
+    namespace["_agent_diagnostic"] = lambda event, path, exc: config_diagnostics.event(
+        runtime, event, path=path, error_type=type(exc).__name__
+    )
     for name in _FUNCTIONS:
         original = base[name]
         namespace[name] = types.FunctionType(

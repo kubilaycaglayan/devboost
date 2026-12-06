@@ -176,9 +176,9 @@ class TestForwardingDiscovery(unittest.TestCase):
                 devboost.CONFIG_FILE, devboost.CONFIG_DIR = old_file, old_dir
 
     @patch.object(devboost, "create_launchagent")
-    @patch.object(devboost, "remove_launchagent")
-    @patch.object(devboost, "get_launchagents_for_server")
-    def test_restore_always_forward_agents_reconciles_config(self, agents, remove, create):
+    @patch("devboost_app.forwarding.launch_agents.suspend")
+    @patch("devboost_app.forwarding._owned_forward_agents")
+    def test_restore_always_forward_agents_reconciles_config(self, agents, suspend, create):
         with tempfile.TemporaryDirectory() as root:
             old_file, old_dir = devboost.CONFIG_FILE, devboost.CONFIG_DIR
             devboost.CONFIG_DIR = root
@@ -191,15 +191,16 @@ class TestForwardingDiscovery(unittest.TestCase):
                     "remote_port": 3031, "always": True,
                 }]
                 devboost.save_config(cfg)
-                agents.return_value = {
-                    3030: {"port": 3030},
-                    8080: {"port": 8080},
-                }
+                orphan = os.path.join(root, "orphan.plist")
+                with open(orphan, "w"):
+                    pass
+                agents.return_value = [(3030, "saved.plist", "saved"), (8080, orphan, "orphan")]
 
                 result = devboost.restore_always_forward_agents()
 
                 self.assertEqual(result, {"repaired": 1, "removed": 1})
-                remove.assert_called_once_with(8080, server_ref=server["id"])
+                suspend.assert_called_once_with(orphan, "orphan")
+                self.assertFalse(os.path.exists(orphan))
                 create.assert_called_once_with(3030, 3031, server_ref=server["id"])
             finally:
                 devboost.CONFIG_FILE, devboost.CONFIG_DIR = old_file, old_dir

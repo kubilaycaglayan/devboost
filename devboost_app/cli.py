@@ -382,10 +382,8 @@ def main():
         print(res.get("message", ""))
         sys.exit(0 if res.get("ok") else 1)
     elif cmd == "refresh-agents":
-        # Hidden entry point used by the packaged runner after each rebuild.
-        forwards = restore_packaged_forward_agents()
-        restore_auto_sync_agents()
-        print(f"Refreshed {forwards} persistent forward agent(s).")
+        reconcile_server_jobs()
+        print("Reconciled persistent server jobs.")
     elif cmd == "sync":
         server_ref, filtered = _extract_server_flag(args[1:])
         rest = filtered[1:] if filtered and filtered[0] == "sync" else filtered

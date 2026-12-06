@@ -29,6 +29,8 @@ class _RuntimeGlobals(dict):
 
 
 _FUNCTIONS = ["_start_session_forward","get_plist_label","get_plist_path","_infer_server_id_for_plist","_resolve_forward_server","_forward_process_belongs_to_server","is_server_reachable","get_listening_ports","_extract_ssh_destination","get_ssh_forwards","get_launchagents","get_launchagents_for_server","_scan_all_agents_raw","get_all_forwards_status","get_servers_status","create_launchagent","restore_always_forward_agents","remove_launchagent","remove_launchagents_for_server","suspend_launchagents_for_server","restore_launchagents_for_server","kill_port_processes","kill_server_processes","add_forward","update_forward_label","remove_forward","toggle_always","clean_orphaned_tunnels"]
+_FUNCTIONS += ["_create_launchagent", "_add_forward", "_require_connected_forward_server",
+               "_owned_forward_agents"]
 
 
 def get_plist_label(port, server_id=None):
@@ -406,6 +408,34 @@ def _scan_all_agents_raw():
                 continue
     return out
 
+
+def _owned_forward_agents(server_id):
+    """Yield each DevBoost plist for a server, including duplicate legacy labels."""
+    for path in glob.glob(os.path.join(LAUNCH_AGENTS_DIR, "*.plist")):
+        filename = os.path.basename(path)
+        if not (filename.startswith(f"{AGENT_PREFIX}-") or "ssh-forward-" in filename):
+            continue
+        match = re.search(r"-(\d+)\.plist$", filename)
+        if not match:
+            continue
+        try:
+            with open(path, "rb") as stream:
+                data = plistlib.load(stream)
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            continue
+        label = data.get("Label")
+        args = data.get("ProgramArguments") or []
+        if label != filename[:-6] or not args:
+            continue
+        executable = os.path.basename(args[0])
+        if not (label.startswith(f"{AGENT_PREFIX}-")
+                or executable == TUNNEL_WRAPPER_NAME
+                or (executable == "DevBoost" and args[1:2] == ["--tunnel"])):
+            continue
+        port = int(match.group(1))
+        if _infer_server_id_for_plist(data, args[-1], port) == server_id:
+            yield port, path, label
+
 def get_all_forwards_status(server_ref=None):
     cfg = load_config()
     server = _resolve_forward_server(cfg, server_ref)
@@ -595,8 +625,20 @@ def get_servers_status():
     return out
 
 def create_launchagent(local_port, remote_port, server_ref=None):
-    cfg = load_config()
-    server = _resolve_forward_server(cfg, server_ref)
+    server = _resolve_forward_server(load_config(), server_ref)
+    with server_work.transition(CONFIG_DIR, server["id"]):
+        cfg = load_config()
+        server = _require_connected_forward_server(cfg, server["id"])
+        return _create_launchagent(cfg, server, local_port, remote_port)
+
+
+def _require_connected_forward_server(cfg, server_id):
+    if not is_server_connected(cfg, server_id):
+        raise ValueError(f"Server '{server_id}' is disconnected")
+    return _resolve_forward_server(cfg, server_id)
+
+
+def _create_launchagent(cfg, server, local_port, remote_port):
     sid = server.get("id")
     ssh_host = server.get("ssh_host")
     try:
@@ -656,7 +698,7 @@ def create_launchagent(local_port, remote_port, server_ref=None):
     launch_agents.reconcile(plist_path, data)
     return plist_path
 
-def restore_always_forward_agents():
+def restore_always_forward_agents(restore=True):
     """Reconcile connected servers' persistent forwards with launchd.
 
     The config is the source of truth for which forwards are persistent. This
@@ -664,37 +706,45 @@ def restore_always_forward_agents():
     that otherwise appear as Always in the dashboard forever.
     """
     cfg = load_config()
-    connected = set(cfg.get("connected_server_ids") or [])
     repaired = 0
     removed = 0
     for server in get_servers(cfg):
         sid = server.get("id")
-        if not sid or sid not in connected:
+        if not sid:
             continue
-        configured = {}
-        for item in cfg.get("forward_configs", []):
-            if not isinstance(item, dict) or item.get("server_id") != sid or not item.get("always"):
-                continue
-            try:
-                configured[int(item.get("local_port"))] = int(item.get("remote_port"))
-            except (TypeError, ValueError):
-                continue
+        with server_work.transition(CONFIG_DIR, sid):
+            cfg = load_config()
+            configured = {}
+            for item in cfg.get("forward_configs", []):
+                if not isinstance(item, dict) or item.get("server_id") != sid:
+                    continue
+                try:
+                    configured[int(item.get("local_port"))] = item
+                except (TypeError, ValueError):
+                    continue
 
-        agents = get_launchagents_for_server(server)
-        for port in set(agents) - set(configured):
-            remove_launchagent(port, server_ref=sid)
-            removed += 1
+            for port, path, label in _owned_forward_agents(sid):
+                if port in configured:
+                    continue
+                try:
+                    launch_agents.suspend(path, label)
+                    os.unlink(path)
+                    removed += 1
+                except OSError as exc:
+                    _diagnostic_event("stale_forward_cleanup_failed", server_id=sid,
+                                      local_port=port, error_type=type(exc).__name__)
 
-        for port, remote_port in configured.items():
-            try:
-                create_launchagent(port, remote_port, server_ref=sid)
-                repaired += 1
-            except Exception as exc:
-                _diagnostic_event("forward_restore_failed", server_id=sid, local_port=port,
-                                  error_type=type(exc).__name__)
-                # Keep startup resilient if a server is temporarily unreachable
-                # or a conflicting local port prevents one job from loading.
+            if not restore or not is_server_connected(cfg, sid):
                 continue
+            for port, item in configured.items():
+                if not item.get("always"):
+                    continue
+                try:
+                    create_launchagent(port, int(item.get("remote_port")), server_ref=sid)
+                    repaired += 1
+                except (OSError, ValueError, TypeError) as exc:
+                    _diagnostic_event("forward_restore_failed", server_id=sid, local_port=port,
+                                      error_type=type(exc).__name__)
     return {"repaired": repaired, "removed": removed}
 
 def remove_launchagent(local_port, server_ref=None):
@@ -744,11 +794,11 @@ def suspend_launchagents_for_server(server):
     if changed:
         save_config(cfg)
     failures = []
-    for _port, agent in get_launchagents_for_server(server).items():
+    for _port, path, label in _owned_forward_agents(sid):
         try:
-            launch_agents.suspend(agent["path"], agent["label"])
+            launch_agents.suspend(path, label)
         except OSError as exc:
-            failures.append(f"{agent['label']}: {exc}")
+            failures.append(f"{label}: {exc}")
     if failures:
         raise OSError(" | ".join(failures))
 
@@ -792,8 +842,10 @@ def _session_forward_args(server, local_port, remote_port=None):
     ]
 
 def _start_session_forward(server, local_port, remote_port=None):
-    subprocess.run(_session_forward_args(server, local_port, remote_port),
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    with server_work.transition(CONFIG_DIR, server["id"]):
+        server = _require_connected_forward_server(load_config(), server["id"])
+        subprocess.run(_session_forward_args(server, local_port, remote_port),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
 
 def kill_port_processes(local_port, server_ref=None):
     if server_ref is None:
@@ -850,12 +902,17 @@ def kill_server_processes(server, forward_configs=None):
     return killed
 
 def add_forward(local_port, remote_port=None, label="", always=False, server_ref=None):
+    server = _resolve_forward_server(load_config(), server_ref)
+    with server_work.transition(CONFIG_DIR, server["id"]):
+        cfg = load_config()
+        server = _require_connected_forward_server(cfg, server["id"])
+        return _add_forward(cfg, server, local_port, remote_port, label, always)
+
+
+def _add_forward(cfg, server, local_port, remote_port, label, always):
     if remote_port is None:
         remote_port = local_port
-    cfg = load_config()
-    server = _resolve_forward_server(cfg, server_ref)
     sid = server.get("id")
-    ssh_host = server.get("ssh_host")
     cfg.setdefault("forward_configs", [])
     cfg["forward_configs"] = [item for item in cfg["forward_configs"]
                                if not (isinstance(item, dict) and item.get("server_id") == sid

@@ -16,12 +16,16 @@ class TestManager(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.orig_launch_dir = devboost.LAUNCH_AGENTS_DIR
         self.orig_log_dir = devboost.LOG_DIR
+        self.orig_config_dir, self.orig_config_file = devboost.CONFIG_DIR, devboost.CONFIG_FILE
         devboost.LAUNCH_AGENTS_DIR = self.temp_dir.name
         devboost.LOG_DIR = self.temp_dir.name
+        devboost.CONFIG_DIR = self.temp_dir.name
+        devboost.CONFIG_FILE = os.path.join(self.temp_dir.name, "config.json")
 
     def tearDown(self):
         devboost.LAUNCH_AGENTS_DIR = self.orig_launch_dir
         devboost.LOG_DIR = self.orig_log_dir
+        devboost.CONFIG_DIR, devboost.CONFIG_FILE = self.orig_config_dir, self.orig_config_file
         self.temp_dir.cleanup()
 
     def test_plist_label_and_path(self):
@@ -118,11 +122,17 @@ class TestManager(unittest.TestCase):
     def test_packaged_app_migrates_legacy_tunnel_agent(self, mock_packaged, mock_run):
         packaged = "/Applications/DevBoost.app/Contents/MacOS/DevBoost"
         mock_packaged.return_value = packaged
+        mock_run.return_value = MagicMock(returncode=0)
+        cfg = devboost.load_config()
+        server = cfg["servers"][0]
+        cfg["forward_configs"] = [{"server_id": server["id"], "local_port": 3000,
+                                   "remote_port": 3000, "always": True}]
+        devboost.save_config(cfg)
         plist_path = os.path.join(self.temp_dir.name, f"{devboost.AGENT_PREFIX}-3000.plist")
         with open(plist_path, "wb") as f:
             plistlib.dump({
                 "Label": devboost.get_plist_label(3000),
-                "ProgramArguments": ["/old/devboost/bin/DevBoost-tunnel", "-N", "host"],
+                "ProgramArguments": ["/old/devboost/bin/DevBoost-tunnel", "-N", server["ssh_host"]],
                 "StandardOutPath": "/old/logs/devboost-forward-server-3000.log",
                 "StandardErrorPath": "/old/logs/devboost-forward-server-3000.err",
             }, f)
@@ -135,6 +145,46 @@ class TestManager(unittest.TestCase):
                          os.path.join(self.temp_dir.name, "devboost-forward-server-3000.log"))
         self.assertEqual(data["StandardErrorPath"],
                          os.path.join(self.temp_dir.name, "devboost-forward-server-3000.err"))
+
+    @patch("devboost_app.launch_agents.subprocess.run")
+    @patch("devboost.get_packaged_app_executable",
+           return_value="/Applications/DevBoost.app/Contents/MacOS/DevBoost")
+    def test_disconnected_saved_agent_is_suspended_without_migration(self, _packaged, run):
+        server = devboost.add_server("offline-box")
+        cfg = devboost.load_config()
+        cfg["forward_configs"] = [{"server_id": server["id"], "local_port": 3000,
+                                   "remote_port": 3000, "always": True}]
+        devboost.save_config(cfg)
+        label = devboost.get_plist_label(3000, server["id"])
+        path = devboost.get_plist_path(3000, server["id"])
+        desired = {"Label": label, "ProgramArguments": ["/old/DevBoost-tunnel", "-N", "offline-box"]}
+        with open(path, "wb") as stream:
+            plistlib.dump(desired, stream)
+        run.return_value = MagicMock(returncode=0)
+
+        self.assertEqual(devboost.restore_packaged_forward_agents(), 0)
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ["print", "unload"])
+        with open(path, "rb") as stream:
+            self.assertEqual(plistlib.load(stream), desired)
+        self.assertEqual(devboost.load_config()["forward_configs"], cfg["forward_configs"])
+
+    @patch("devboost_app.launch_agents.subprocess.run")
+    def test_reconcile_removes_only_owned_sync_jobs_without_saved_records(self, run):
+        server = devboost.add_server("offline-box")
+        cfg = devboost.load_config()
+        cfg["syncs"] = [{"id": "saved", "server_id": server["id"], "always": True}]
+        devboost.save_config(cfg)
+        for sync_id, args in [("saved", ["DevBoost", "sync-run", "saved"]),
+                              ("stale", ["DevBoost", "sync-run", "stale"]),
+                              ("other", ["something-else"])]:
+            with open(devboost.get_sync_plist_path(sync_id), "wb") as stream:
+                plistlib.dump({"Label": devboost.get_sync_plist_label(sync_id),
+                               "ProgramArguments": args}, stream)
+        run.return_value = MagicMock(returncode=0)
+        devboost.folder_sync.invoke("prune_stale_sync_agents", devboost)
+        self.assertFalse(os.path.exists(devboost.get_sync_plist_path("stale")))
+        self.assertTrue(os.path.exists(devboost.get_sync_plist_path("saved")))
+        self.assertTrue(os.path.exists(devboost.get_sync_plist_path("other")))
 
     @patch("os.kill")
     @patch("devboost.get_ssh_forwards")
