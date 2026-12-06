@@ -746,8 +746,9 @@ def suspend_launchagents_for_server(server):
     sid = server.get("id")
     changed = False
     for item in cfg.get("forward_configs", []):
-        if isinstance(item, dict) and item.get("server_id") == sid and not item.get("always"):
-            item["resume_on_connect"] = bool(item.get("running"))
+        if (isinstance(item, dict) and item.get("server_id") == sid
+                and not item.get("always") and item.get("running")):
+            item["resume_on_connect"] = True
             item["running"] = False
             changed = True
     if changed:

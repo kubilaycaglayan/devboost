@@ -12,8 +12,11 @@ from contextlib import contextmanager
 from . import config_diagnostics as diagnostics
 
 
+_CONNECTION_KEYS = ("connected_server_ids", "active_server_id", "last_connected_server_id")
+
+
 class _ConfigSnapshot(dict):
-    """Loaded config with baselines for concurrently edited forwarding state."""
+    """Loaded config with baselines for concurrently edited runtime state."""
 
     def __init__(self, data):
         super().__init__(data)
@@ -21,6 +24,22 @@ class _ConfigSnapshot(dict):
         self.forward_baseline = copy.deepcopy(self.get("forward_configs", []))
         self.label_baseline = {key: copy.deepcopy(self.get(key, {}))
                                for key in ("labels", "server_labels")}
+        self.connection_baseline = {key: copy.deepcopy(self.get(key)) for key in _CONNECTION_KEYS}
+
+
+def _merge_connection_state(cfg, latest):
+    before = cfg.connection_baseline
+    key = "connected_server_ids"
+    if isinstance(latest.get(key), list):
+        original = before[key] or []
+        proposed = cfg.get(key) or []
+        removed = set(original) - set(proposed)
+        ids = [sid for sid in latest[key] if sid not in removed]
+        ids.extend(sid for sid in proposed if sid not in original and sid not in ids)
+        cfg[key] = ids
+    for key in _CONNECTION_KEYS[1:]:
+        if key in latest and cfg.get(key) == before[key]:
+            cfg[key] = latest[key]
 
 
 @contextmanager
@@ -289,6 +308,7 @@ def save_config(runtime, cfg):
             try:
                 with open(runtime.CONFIG_FILE, "r", encoding="utf-8") as handle:
                     latest = json.load(handle)
+                _merge_connection_state(cfg, latest)
                 proposed = diagnostics.state(cfg)
                 for key, baseline in cfg.label_baseline.items():
                     cfg[key] = _merge_labels(baseline, cfg.get(key, {}), latest.get(key, {}))
@@ -309,4 +329,7 @@ def save_config(runtime, cfg):
             cfg.forward_baseline = copy.deepcopy(cfg.get("forward_configs", []))
             cfg.label_baseline = {key: copy.deepcopy(cfg.get(key, {}))
                                   for key in ("labels", "server_labels")}
+            cfg.connection_baseline = {
+                key: copy.deepcopy(cfg.get(key)) for key in _CONNECTION_KEYS
+            }
     return cfg

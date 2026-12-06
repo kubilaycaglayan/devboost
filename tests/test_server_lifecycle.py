@@ -139,6 +139,42 @@ class TestServerLifecycle(unittest.TestCase):
             self.assertTrue(devboost.is_server_connected(cfg, second["id"]))
             self.assertFalse(devboost.is_server_connected(cfg, first["id"]))
 
+    def test_background_save_keeps_newer_connection_state(self):
+        cfg = devboost.load_config()
+        first = cfg["servers"][0]["id"]
+        second = devboost.add_server("staging")["id"]
+        stale = devboost.load_config()
+        latest = devboost.load_config()
+        latest["connected_server_ids"] = [second]
+        latest["active_server_id"] = latest["last_connected_server_id"] = second
+        devboost.save_config(latest)
+
+        stale["usage_snapshots"]["account"] = {"ok": True}
+        devboost.save_config(stale)
+
+        saved = devboost.load_config()
+        self.assertEqual(saved["connected_server_ids"], [second])
+        self.assertFalse(devboost.is_server_connected(saved, first))
+        self.assertEqual(saved["active_server_id"], second)
+        self.assertEqual(saved["last_connected_server_id"], second)
+        self.assertEqual(saved["usage_snapshots"]["account"], {"ok": True})
+
+    def test_repeated_forward_suspension_preserves_resume_intent(self):
+        cfg = devboost.load_config()
+        server = cfg["servers"][0]
+        cfg["forward_configs"] = [
+            {"server_id": server["id"], "local_port": port, "remote_port": port,
+             "always": False, "running": running, "resume_on_connect": False}
+            for port, running in [(3030, True), (3031, False)]
+        ]
+        devboost.save_config(cfg)
+        with patch.object(devboost, "get_launchagents_for_server", return_value={}):
+            devboost.suspend_launchagents_for_server(server)
+            devboost.suspend_launchagents_for_server(server)
+        rows = devboost.load_config()["forward_configs"]
+        self.assertEqual([row["running"] for row in rows], [False, False])
+        self.assertEqual([row["resume_on_connect"] for row in rows], [True, False])
+
 
 if __name__ == "__main__":
     unittest.main()
