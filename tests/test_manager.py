@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import devboost
+from devboost_app import launch_agents
 
 
 class TestManager(unittest.TestCase):
@@ -29,6 +30,45 @@ class TestManager(unittest.TestCase):
         path = devboost.get_plist_path(3030)
         self.assertTrue(path.endswith("-3030.plist"))
         self.assertTrue(path.startswith(self.temp_dir.name))
+
+    @patch("subprocess.run")
+    def test_reconcile_only_rewrites_changed_definition(self, run):
+        path = os.path.join(self.temp_dir.name, "com.devboost.test.plist")
+        desired = {"Label": "com.devboost.test", "ProgramArguments": ["/test"]}
+        with open(path, "wb") as stream:
+            plistlib.dump(desired, stream)
+        inode = os.stat(path).st_ino
+
+        for registered in (True, False):
+            with self.subTest(registered=registered):
+                run.reset_mock()
+                run.side_effect = [
+                    MagicMock(returncode=0 if registered else 113),
+                    MagicMock(returncode=0),
+                ]
+                launch_agents.reconcile(path, desired)
+                self.assertEqual(os.stat(path).st_ino, inode)
+                self.assertEqual([call.args[0][1] for call in run.call_args_list],
+                                 ["print"] if registered else ["print", "load"])
+
+        run.reset_mock()
+        run.side_effect = [MagicMock(returncode=0)] * 3
+        desired["ProgramArguments"] = ["/updated"]
+        launch_agents.reconcile(path, desired)
+        self.assertEqual([call.args[0][1] for call in run.call_args_list],
+                         ["print", "unload", "load"])
+        with open(path, "rb") as stream:
+            self.assertEqual(plistlib.load(stream), desired)
+
+    @patch("subprocess.run")
+    def test_reconcile_reports_registration_failure(self, run):
+        path = os.path.join(self.temp_dir.name, "com.devboost.test.plist")
+        run.side_effect = [
+            MagicMock(returncode=113),
+            MagicMock(returncode=5, stderr="Input/output error"),
+        ]
+        with self.assertRaisesRegex(OSError, "launchctl load failed"):
+            launch_agents.reconcile(path, {"Label": "com.devboost.test"})
 
     @patch("subprocess.run")
     def test_create_launchagent_structure(self, mock_run):

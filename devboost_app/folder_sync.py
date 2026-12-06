@@ -19,6 +19,8 @@ import time
 import types
 import uuid
 
+from . import launch_agents
+
 SYNC_DIRECTIONS = ("two-way", "push", "pull")
 SYNC_DEFAULT_DIRECTION = "two-way"
 SYNC_DEFAULT_INTERVAL = 15
@@ -190,19 +192,7 @@ def create_sync_agent(sync):
             data["WatchPaths"] = [os.path.expanduser(local)]
     except Exception:
         pass
-    # Reload if already loaded (unload errors are fine — first install).
-    try:
-        subprocess.run(["launchctl", "unload", "-w", plist_path],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
-    with open(plist_path, "wb") as f:
-        plistlib.dump(data, f)
-    try:
-        subprocess.run(["launchctl", "load", "-w", plist_path],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
+    launch_agents.reconcile(plist_path, data)
     return plist_path
 
 def restore_auto_sync_agents():
@@ -218,14 +208,18 @@ def restore_auto_sync_agents():
 
 def suspend_sync_agents_for_server(server_id):
     cfg = load_config()
+    failures = []
     for sync in get_syncs_for_server(cfg, server_id):
-        if not sync.get("always"):
+        sync_id = sync.get("id")
+        if not sync_id:
             continue
+        label = get_sync_plist_label(sync_id)
         try:
-            subprocess.run(["launchctl", "unload", "-w", get_sync_plist_path(sync.get("id"))],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
+            launch_agents.suspend(get_sync_plist_path(sync_id), label)
+        except OSError as exc:
+            failures.append(f"{label}: {exc}")
+    if failures:
+        raise OSError(" | ".join(failures))
 
 def restore_sync_agents_for_server(server_id):
     cfg = load_config()
@@ -233,12 +227,7 @@ def restore_sync_agents_for_server(server_id):
         if not sync.get("always") or not sync.get("id"):
             continue
         try:
-            path = get_sync_plist_path(sync.get("id"))
-            if not os.path.exists(path):
-                create_sync_agent(sync)
-            else:
-                subprocess.run(["launchctl", "load", "-w", path],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            create_sync_agent(sync)
         except Exception:
             pass
 

@@ -1,6 +1,7 @@
 """SSH forwarding and LaunchAgent management service."""
 
 from . import config_diagnostics as diagnostics
+from . import launch_agents
 
 import inspect
 import glob
@@ -655,15 +656,7 @@ def create_launchagent(local_port, remote_port, server_ref=None):
         "StandardOutPath": os.path.join(LOG_DIR, f"devboost-forward-{sid}-{local_port}.log"),
         "StandardErrorPath": os.path.join(LOG_DIR, f"devboost-forward-{sid}-{local_port}.err"),
     }
-    # Replacing a plist in place is not enough for launchd jobs that failed
-    # under an older packaged-app code signature. Unload the existing job first
-    # so launchd drops the stale managed state before loading the new plist.
-    if os.path.exists(plist_path):
-        subprocess.run(["launchctl", "unload", "-w", plist_path],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with open(plist_path, "wb") as f:
-        plistlib.dump(data, f)
-    subprocess.run(["launchctl", "load", "-w", plist_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    launch_agents.reconcile(plist_path, data)
     return plist_path
 
 def restore_always_forward_agents():
@@ -753,12 +746,14 @@ def suspend_launchagents_for_server(server):
             changed = True
     if changed:
         save_config(cfg)
+    failures = []
     for _port, agent in get_launchagents_for_server(server).items():
         try:
-            subprocess.run(["launchctl", "unload", "-w", agent["path"]],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
+            launch_agents.suspend(agent["path"], agent["label"])
+        except OSError as exc:
+            failures.append(f"{agent['label']}: {exc}")
+    if failures:
+        raise OSError(" | ".join(failures))
 
 def restore_launchagents_for_server(server):
     """Reload a server's previously configured persistent agents."""
