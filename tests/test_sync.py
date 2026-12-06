@@ -2,7 +2,9 @@ import os
 import fcntl
 import plistlib
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch, MagicMock
 import sys
 
@@ -259,7 +261,7 @@ class TestFolderSync(unittest.TestCase):
                     "rsync error: error in rsync protocol data stream (code 12) at io.c(232) [sender=3.4.1]\n"))
         with patch.object(devboost, "_ensure_remote_dir", return_value=True), \
                 patch.object(devboost, "check_rsync_prereqs", return_value=None), \
-                patch("subprocess.run", return_value=rsync_fail):
+                patch("devboost_app.server_work.run", return_value=rsync_fail):
             out = devboost.run_sync(sync_id)
         self.assertFalse(out["ok"])
         # Cause line kept, not just the code-12 summary — plus a hint.
@@ -467,7 +469,8 @@ class TestFolderSync(unittest.TestCase):
                                    run_now=False)
         with patch.object(devboost, "_ensure_remote_dir", return_value=True), \
                 patch.object(devboost, "check_rsync_prereqs", return_value=None), \
-                patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as run:
+                patch("devboost_app.server_work.run",
+                      return_value=MagicMock(returncode=0, stdout="", stderr="")) as run:
             outcome = devboost.run_sync(result["sync"]["id"])
         self.assertTrue(outcome["ok"])
         self.assertEqual(run.call_count, 2)
@@ -482,7 +485,8 @@ class TestFolderSync(unittest.TestCase):
                                    remote_path="~/remote", run_now=False)
         with patch.object(devboost, "_ensure_remote_dir", return_value=True), \
                 patch.object(devboost, "check_rsync_prereqs", return_value=None), \
-                patch("subprocess.run", side_effect=__import__("subprocess").TimeoutExpired("rsync", 1)):
+                patch("devboost_app.server_work.run",
+                      side_effect=__import__("subprocess").TimeoutExpired("rsync", 1)):
             outcome = devboost.run_sync(result["sync"]["id"], timeout=7)
         self.assertFalse(outcome["ok"])
         self.assertIn("timed out after 7s", outcome["message"])
@@ -504,6 +508,38 @@ class TestFolderSync(unittest.TestCase):
         self.assertTrue(outcome["skipped"])
         remote_dir.assert_not_called()
         prereqs.assert_not_called()
+
+    def test_disconnect_cancels_active_sync_before_returning(self):
+        server_id = self._server_id()
+        marker = os.path.join(self.temp_dir.name, "started")
+        sync = devboost.add_sync(server_ref=server_id, local_path=self.temp_dir.name,
+                                 remote_path="~/remote", run_now=False)["sync"]
+        command = [sys.executable, "-c",
+                   "import os, sys, time; print(os.getpid(), file=open(sys.argv[1], 'w')); time.sleep(20)",
+                   marker]
+        with patch.object(devboost, "_ensure_remote_dir", return_value=True), \
+                patch.object(devboost, "check_rsync_prereqs", return_value=None), \
+                patch.object(devboost, "build_rsync_commands", return_value=[command]), \
+                patch.object(devboost, "suspend_launchagents_for_server"), \
+                patch.object(devboost, "kill_server_processes"), \
+                patch.object(devboost, "suspend_sync_agents_for_server"), \
+                ThreadPoolExecutor() as executor:
+            worker = executor.submit(devboost.run_sync, sync["id"], timeout=8)
+            deadline = time.monotonic() + 3
+            pid = None
+            while not pid and time.monotonic() < deadline:
+                if os.path.exists(marker):
+                    with open(marker) as stream:
+                        pid = stream.read().strip()
+                time.sleep(0.01)
+            self.assertTrue(pid, "sync subprocess never started")
+            result = devboost.set_server_connected(server_id, False)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid), 0)
+            outcome = worker.result(timeout=1)
+        self.assertTrue(result.get("ok", True), result)
+        self.assertTrue(outcome["skipped"], outcome)
+        self.assertIn("disconnected", outcome["message"])
 
     def test_run_sync_skips_when_another_process_holds_sync_lock(self):
         lock_dir = os.path.join(self.temp_dir.name, "sync-locks")

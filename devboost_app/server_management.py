@@ -6,6 +6,7 @@ import uuid
 import types
 
 from . import config_diagnostics as diagnostics
+from . import server_work
 
 
 class _RuntimeGlobals(dict):
@@ -21,7 +22,8 @@ class _RuntimeGlobals(dict):
 
 
 _FUNCTIONS = ["slugify_server_id","default_server_from_env","ensure_servers_migrated","get_servers","get_default_server","get_legacy_server","resolve_server","set_server_label","remove_server_label","add_server","remove_server_entry","update_server_entry","reorder_servers","set_server_pinned","get_connected_server_ids","is_server_connected","set_server_connected","enforce_server_runtime_state"]
-_FUNCTIONS += ["suspend_server_runtime", "restore_server_runtime", "_run_runtime_actions"]
+_FUNCTIONS += ["suspend_server_runtime", "restore_server_runtime", "_run_runtime_actions",
+               "_set_server_connected"]
 
 
 def slugify_server_id(ssh_host, existing_ids=None):
@@ -137,6 +139,21 @@ def set_server_connected(server_ref, connected):
     if not server:
         return None
     sid = server["id"]
+    with server_work.transition(CONFIG_DIR, sid):
+        with server_work.start_gate(CONFIG_DIR, sid):
+            cfg = load_config()
+            server = get_server(cfg, sid)
+            if not server:
+                return None
+            _set_server_connected(cfg, sid, connected)
+        errors = restore_server_runtime(server) if connected else suspend_server_runtime(server)
+    result = {"id": sid, "connected": connected, "connected_server_ids": cfg["connected_server_ids"]}
+    if errors:
+        result.update(ok=False, message=" | ".join(errors))
+    return result
+
+
+def _set_server_connected(cfg, sid, connected):
     ids = [item for item in cfg.get("connected_server_ids", []) if item != sid]
     if connected:
         ids.append(sid)
@@ -147,11 +164,6 @@ def set_server_connected(server_ref, connected):
         cfg["active_server_id"] = ids[0] if ids else ""
     cfg["last_connected_server_id"] = sid if connected else (ids[0] if ids else "")
     save_config(cfg)
-    errors = restore_server_runtime(server) if connected else suspend_server_runtime(server)
-    result = {"id": sid, "connected": connected, "connected_server_ids": cfg["connected_server_ids"]}
-    if errors:
-        result.update(ok=False, message=" | ".join(errors))
-    return result
 
 def enforce_server_runtime_state():
     """Reconciles loaded LaunchAgents with persisted per-server connection state."""
@@ -160,15 +172,18 @@ def enforce_server_runtime_state():
     servers = [server for server in cfg.get("servers", [])
                if isinstance(server, dict) and server.get("id")]
     for server in sorted(servers, key=lambda server: server["id"] in connected):
-        if server["id"] in connected:
-            restore_server_runtime(server)
-        else:
-            suspend_server_runtime(server)
+        sid = server["id"]
+        with server_work.transition(CONFIG_DIR, sid):
+            if is_server_connected(load_config(), sid):
+                restore_server_runtime(server)
+            else:
+                suspend_server_runtime(server)
     return sorted(connected)
 
 def suspend_server_runtime(server):
     """Stops one server's runtime while preserving all configuration."""
     return _run_runtime_actions(server, (
+        ("Stop active remote work", lambda sid: server_work.drain(CONFIG_DIR, sid), server["id"]),
         ("Suspend tunnel jobs", suspend_launchagents_for_server, server),
         ("Stop session tunnels", kill_server_processes, server),
         ("Suspend sync jobs", suspend_sync_agents_for_server, server["id"]),

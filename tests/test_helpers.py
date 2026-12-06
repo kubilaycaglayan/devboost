@@ -72,7 +72,7 @@ class TestPureHelpers(unittest.TestCase):
         self.assertEqual(result["source"], "test")
         self.assertEqual(usage.normalize_usage_payload(None), {"quotas": [], "balances": []})
 
-    @patch("remote_transport.subprocess.run")
+    @patch("remote_transport.server_work.subprocess.run")
     def test_ssh_transport_uses_noninteractive_timeout_shape(self, run):
         run.return_value = MagicMock(returncode=0)
         result = run_ssh_command("box", "printf ok", timeout=12, connect_timeout=3)

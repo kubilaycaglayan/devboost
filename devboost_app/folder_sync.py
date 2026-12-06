@@ -19,7 +19,7 @@ import time
 import types
 import uuid
 
-from . import launch_agents
+from . import launch_agents, server_work
 
 SYNC_DIRECTIONS = ("two-way", "push", "pull")
 SYNC_DEFAULT_DIRECTION = "two-way"
@@ -43,6 +43,7 @@ class _RuntimeGlobals(dict):
 
 _FUNCTIONS = ["ensure_syncs_migrated","get_sync","get_syncs_for_server","get_sync_plist_label","get_sync_plist_path","get_sync_executable_args","_scan_sync_agents_raw","create_sync_agent","restore_auto_sync_agents","restore_sync_agents_for_server","suspend_sync_agents_for_server","restore_packaged_forward_agents","remove_sync_agent","remove_sync_agents_for_server","_ssh_remote_cmd","_ensure_remote_dir","check_rsync_prereqs","run_sync","_run_sync_unlocked","add_sync","remove_sync_entry","toggle_sync_always","update_sync","get_syncs_status","record_folder_history","get_folder_history","browse_local","browse_remote","_validate_new_folder_name","mkdir_local","mkdir_remote"]
 _PATCHABLE_COLLABORATORS = {"_ssh_remote_cmd", "_ensure_remote_dir", "check_rsync_prereqs", "build_rsync_commands", "explain_rsync_output"}
+_FUNCTIONS.append("_execute_sync")
 
 
 def ensure_syncs_migrated(cfg):
@@ -331,6 +332,8 @@ def check_rsync_prereqs(ssh_host):
                 "(install with `brew install rsync`)")
     try:
         res = _ssh_remote_cmd(ssh_host, "command -v rsync")
+    except server_work.ServerDisconnected:
+        raise
     except Exception as e:
         return f"Cannot reach {ssh_host} to check for rsync: {e}"
     if res.returncode != 0 or not (res.stdout or "").strip():
@@ -390,9 +393,7 @@ def _run_sync_unlocked(sync_id, timeout=300, trigger="manual"):
             pass
     server = get_server(cfg, sync.get("server_id"))
     if not server:
-        # Server tab removed but sync row survived: resolve to default so the
-        # error message names a concrete host instead of failing silently.
-        server = get_default_server(cfg)
+        return {"ok": False, "skipped": True, "message": "Sync skipped: server no longer exists"}
     ssh_host = server.get("ssh_host")
     local = sync.get("local_path", "")
     remote = sync.get("remote_path", "")
@@ -401,6 +402,15 @@ def _run_sync_unlocked(sync_id, timeout=300, trigger="manual"):
         return {"ok": False, "skipped": True,
                 "message": f"Sync skipped: server '{server.get('name') or ssh_host}' is disconnected"}
 
+    sid = server["id"]
+    try:
+        with server_work.operation(CONFIG_DIR, sid, lambda: is_server_connected(load_config(), sid)):
+            return _execute_sync(cfg, sync, ssh_host, local, remote, timeout)
+    except server_work.ServerDisconnected as exc:
+        return {"ok": False, "skipped": True, "message": str(exc)}
+
+
+def _execute_sync(cfg, sync, ssh_host, local, remote, timeout):
     def _fail(msg):
         sync["last_status"] = "error"
         sync["last_message"] = msg
@@ -426,7 +436,9 @@ def _run_sync_unlocked(sync_id, timeout=300, trigger="manual"):
     errors = []
     for cmd in cmds:
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            res = server_work.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except server_work.ServerDisconnected:
+            raise
         except FileNotFoundError:
             errors.append("rsync not found (install rsync on this Mac)")
             break

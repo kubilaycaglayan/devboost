@@ -5,12 +5,12 @@ the user's SSH configuration.  This module only owns the common subprocess
 shape and timeout policy so feature modules do not each reimplement it.
 """
 
-import subprocess
+from devboost_app import server_work
 
 
 def run_ssh_command(host, remote_cmd, timeout=30, connect_timeout=5):
     """Run a non-interactive command through the configured SSH host alias."""
-    return subprocess.run(
+    return server_work.run(
         [
             "ssh",
             "-o", "BatchMode=yes",
