@@ -543,8 +543,10 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let aid = account["id"] as? String ?? ""
             guard selectedUsageAccountIDs.contains(aid) else { continue }
             guard let snapshot = snapshots[aid] as? [String: Any] else { continue }
-            let label = menuBarProviderLabel(account["provider"] as? String ?? "Provider")
-            let quotas = snapshot["quotas"] as? [[String: Any]] ?? []
+            let provider = account["provider"] as? String ?? "Provider"
+            let label = menuBarProviderLabel(provider)
+            let rawQuotas = snapshot["quotas"] as? [[String: Any]] ?? []
+            let quotas = menuBarQuotas(rawQuotas, provider: provider)
             var value: String?
             // A failed Codex upstream query is still useful when local
             // transcript totals are available. Prefer those totals for the
@@ -582,9 +584,41 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
             }
+            if value == nil, provider.lowercased() == "agy", snapshotHasData(snapshot) {
+                value = "-"
+            }
             if let value = value { summaries.append("\(label): \(value)") }
         }
         return summaries.isEmpty ? "DevBoost" : summaries.joined(separator: " | ")
+    }
+
+    private func menuBarQuotas(_ quotas: [[String: Any]], provider: String) -> [[String: Any]] {
+        let filtered = provider.lowercased() == "agy"
+            ? quotas.filter { isPrimaryAgyQuota($0) }
+            : quotas
+        let fiveHour = filtered.filter { isFiveHourQuota($0) }
+        let other = filtered.filter { !isFiveHourQuota($0) }
+        return fiveHour + other
+    }
+
+    private func isPrimaryAgyQuota(_ quota: [String: Any]) -> Bool {
+        let name = (quota["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let separator = name.range(of: " · ") else { return true }
+        return name[..<separator.lowerBound].lowercased().contains("gemini")
+    }
+
+    private func isFiveHourQuota(_ quota: [String: Any]) -> Bool {
+        if let window = (quota["window"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           ["5h", "5-hour", "five_hour", "five hour"].contains(window) {
+            return true
+        }
+        if let minutes = (quota["window_minutes"] as? NSNumber)?.intValue, minutes == 300 {
+            return true
+        }
+        let name = (quota["name"] as? String ?? "").lowercased()
+        return name.contains("5h") || name.contains("5-hour") || name.contains("five hour")
     }
 
     private func menuBarProviderLabel(_ provider: String) -> String {

@@ -137,6 +137,18 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn("selectUsageSourceButton", self.swift)
         self.assertIn("toggleUsageAccountButton", self.swift)
 
+    def test_agy_menubar_title_prefers_5h_and_ignores_other_models(self):
+        self.assertIn("private func menuBarQuotas(_ quotas: [[String: Any]], provider: String)", self.swift)
+        self.assertIn("private func isPrimaryAgyQuota(_ quota: [String: Any]) -> Bool", self.swift)
+        self.assertIn("private func isFiveHourQuota(_ quota: [String: Any]) -> Bool", self.swift)
+        self.assertIn('name.range(of: " · ")', self.swift)
+        self.assertIn('.contains("gemini")', self.swift)
+        self.assertIn('["5h", "5-hour", "five_hour", "five hour"].contains(window)', self.swift)
+        self.assertIn('if value == nil, provider.lowercased() == "agy", snapshotHasData(snapshot)', self.swift)
+        self.assertIn('value = "-"', self.swift)
+        # Popup dropdown still renders every quota returned in the snapshot.
+        self.assertIn('let quotas = snapshot?["quotas"] as? [[String: Any]] ?? []', self.swift)
+
 
 if __name__ == "__main__":
     unittest.main()
