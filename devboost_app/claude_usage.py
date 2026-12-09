@@ -5,10 +5,12 @@ import os
 import shutil
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+PREPAID_CREDITS_URL = "https://api.anthropic.com/api/oauth/organizations/{organization_id}/prepaid/credits"
 OAUTH_BETA = "oauth-2025-04-20"
 
 
@@ -31,6 +33,20 @@ def detect_claude():
 def _credentials_path(claude_home=None):
     home = os.path.expanduser(str(claude_home or os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
     return os.path.join(home, ".credentials.json")
+
+
+def _organization_id(claude_home=None):
+    """Read Claude Code's active organization UUID without exposing account data."""
+    home = os.path.expanduser(str(claude_home or os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
+    path = os.path.join(os.path.dirname(home), ".claude.json")
+    try:
+        with open(path, encoding="utf-8") as stream:
+            payload = json.load(stream)
+        account = payload.get("oauthAccount") if isinstance(payload, dict) else None
+        value = account.get("organizationUuid") if isinstance(account, dict) else None
+        return value if isinstance(value, str) and value else None
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return None
 
 
 def _read_file_token(claude_home=None):
@@ -97,6 +113,22 @@ def read_usage(claude_home=None, timeout=15):
         raise ValueError("Claude Code usage query returned invalid data.") from None
     if not isinstance(payload, dict):
         raise ValueError("Claude Code usage query returned invalid data.")
+    organization_id = _organization_id(claude_home)
+    if organization_id:
+        # This endpoint is currently used by Claude Code itself but is not a
+        # documented Anthropic API. Treat it as optional so quota reporting
+        # continues to work if it changes or is unavailable.
+        try:
+            credits_request = urllib.request.Request(
+                PREPAID_CREDITS_URL.format(organization_id=urllib.parse.quote(organization_id, safe="")),
+                headers={"Accept": "application/json", "Authorization": f"Bearer {token}",
+                         "anthropic-beta": OAUTH_BETA, "User-Agent": "claude-code/DevBoost"})
+            with urllib.request.urlopen(credits_request, timeout=timeout) as response:
+                credits = json.loads(response.read().decode("utf-8"))
+            if isinstance(credits, dict):
+                payload["prepaid_credits"] = credits
+        except (OSError, TimeoutError, UnicodeError, ValueError):
+            pass
     return payload
 
 
@@ -123,8 +155,16 @@ def normalize_usage(payload, now=None):
                        "reset_at": window.get("resets_at")})
     if not quotas:
         raise ValueError("Claude Code returned no subscription quota data.")
+    prepaid = payload.get("prepaid_credits")
+    amount = prepaid.get("amount") if isinstance(prepaid, dict) else None
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        amount = None
+    balances = ([{"name": "API credit balance", "remaining": amount, "currency": "USD"}]
+                if amount is not None else [])
     return {"source": "[HTTPS] Claude Code subscription", "stale": False,
-            "quotas": quotas, "balances": [],
+            "quotas": quotas, "balances": balances,
             "plan_type": payload.get("subscription_type")}
 
 
