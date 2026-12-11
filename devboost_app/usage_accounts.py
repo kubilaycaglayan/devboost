@@ -5,6 +5,7 @@ import re
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
 
 from . import server_work
 
@@ -130,6 +131,24 @@ def _refresh_usage_account(account, server=None):
     result["duration_ms"] = int((time.time() - started) * 1000)
     return result
 
+def _order_agy_quota_windows(snapshot):
+    if snapshot.get("source") != "Agy live usage":
+        return snapshot
+
+    def model_group(quota):
+        return quota.get("name", "").rpartition(" · ")[0]
+
+    def is_five_hour(quota):
+        # Older snapshots only carry the display label.
+        return (quota.get("window") == "5h" or
+                quota.get("name", "").rpartition(" · ")[2] == "Five Hour Limit Remaining")
+
+    quotas = []
+    for _, group in groupby(snapshot.get("quotas", []), key=model_group):
+        quotas.extend(sorted(group, key=lambda quota: not is_five_hour(quota)))
+    return dict(snapshot, quotas=quotas)
+
+
 def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_only=False):
     cfg = load_config()
     server = resolve_server(cfg, server_ref) if server_ref else None
@@ -184,7 +203,8 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
     account_rows = [a for a in account_rows if a.get("id") in enabled_ids]
     return {"accounts": account_rows, "server_id": server_id,
             "server_host": server.get("ssh_host") if server else None,
-            "snapshots": {a.get("id"): snapshots.get(snapshot_key(a), {}) for a in accounts}}
+            "snapshots": {a.get("id"): _order_agy_quota_windows(snapshots.get(snapshot_key(a), {}))
+                          for a in accounts}}
 
 def save_usage_account(data):
     provider, name = str(data.get("provider") or "").strip().lower(), str(data.get("name") or "").strip()

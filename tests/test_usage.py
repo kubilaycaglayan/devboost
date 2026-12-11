@@ -232,6 +232,27 @@ class TestUsageMonitoring(unittest.TestCase):
         self.assertEqual(result["quotas"][0]["remaining"], 72)
         self.assertEqual(result["quotas"][0]["reset_at"], "2030-01-01T00:00:00Z")
 
+    def test_agy_five_hour_window_precedes_weekly_within_each_model_group(self):
+        groups = [{
+            "name": name,
+            "buckets": [
+                {"name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": .72},
+                {"name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": .45},
+            ],
+        } for name in ("Gemini Models", "Claude and GPT models")]
+        payload = devboost._normalize_usage_payload({"command": {"name": "usage", "data": {"groups": groups}}})
+        account = devboost.save_usage_account({"provider": "agy", "name": "work"})
+        with patch.object(devboost, "_read_agy_usage", return_value=payload):
+            live = devboost.get_usage_status()["snapshots"][account["id"]]
+        cached = devboost.get_usage_status(cached_only=True)["snapshots"][account["id"]]
+        self.assertEqual(cached, live)
+        self.assertEqual([(quota["name"], quota["remaining"]) for quota in live["quotas"]], [
+            ("Gemini Models · Five Hour Limit Remaining", 45),
+            ("Gemini Models · Weekly Limit Remaining", 72),
+            ("Claude and GPT models · Five Hour Limit Remaining", 45),
+            ("Claude and GPT models · Weekly Limit Remaining", 72),
+        ])
+
     def test_agy_failure_keeps_last_live_values_as_stale(self):
         account = devboost.save_usage_account({"provider": "agy", "name": "work"})
         live = {"source": "Agy live usage", "quotas": [{"remaining": 72, "unit": "%"}], "balances": []}
