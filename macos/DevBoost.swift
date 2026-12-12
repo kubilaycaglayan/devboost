@@ -324,24 +324,25 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         if self.snapshotHasData(snapshot) {
                             let quotas = snapshot?["quotas"] as? [[String: Any]] ?? []
                             var resetCount = 0
+                            var lastGroup = ""
                             if provider.lowercased() == "codex" {
                                 // Codex's available reset credits are distinct
                                 // from its primary and secondary quota windows.
                                 resetCount = max(0, (snapshot?["available_resets"] as? NSNumber)?.intValue ?? 0)
                             }
                             for quota in quotas {
-                                let reset = self.formatResetTime(quota["reset_at"])
-                                self.addIndentedItem(
-                                    to: menu,
-                                    title: self.quotaMenuDetail(quota, reset: reset, provider: provider)
-                                )
-                                if let value = self.quotaMenuValue(quota) {
-                                    self.addQuotaValueItem(to: menu, quota: quota, title: value)
+                                if provider.lowercased() == "agy",
+                                   let rawName = quota["name"] as? String,
+                                   let group = rawName.components(separatedBy: " · ").first,
+                                   rawName.contains(" · "), group != lastGroup {
+                                    self.addIndentedItem(to: menu, title: group.replacingOccurrences(of: " Models", with: ""))
+                                    lastGroup = group
                                 }
+                                self.addQuotaRow(to: menu, quota: quota, provider: provider)
                             }
                             if provider.lowercased() == "codex", resetCount > 0 {
                                 let noun = resetCount == 1 ? "reset" : "resets"
-                                self.addIndentedItem(to: menu, title: "You have \(resetCount) usage limit \(noun) available.")
+                                self.addIndentedItem(to: menu, title: "\(resetCount) \(noun) available")
                             }
                             if snapshot?["credits_unlimited"] as? Bool == true {
                                 self.addIndentedItem(to: menu, title: "Credits: unlimited")
@@ -435,14 +436,34 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item)
     }
 
-    private func addQuotaValueItem(to menu: NSMenu, quota: [String: Any], title: String) {
-        guard let remaining = quotaRemainingPercent(quota) else {
-            addIndentedItem(to: menu, title: title, indentationLevel: 2)
+    private func addQuotaRow(to menu: NSMenu, quota: [String: Any], provider: String) {
+        let name = quotaMenuDetail(quota, provider: provider)
+        guard let percent = quotaRemainingPercent(quota), let kind = quotaWindowKind(quota) else {
+            addIndentedItem(to: menu, title: name)
+            if let value = quotaMenuValue(quota) { addIndentedItem(to: menu, title: value, indentationLevel: 2) }
             return
         }
         let item = NSMenuItem()
-        item.view = UsageBarView(remainingPercent: remaining, title: title)
+        item.view = UsageBarView(
+            remainingPercent: percent,
+            kind: kind,
+            resetDate: quotaResetDate(quota["reset_at"]),
+            windowMinutes: (quota["window_minutes"] as? NSNumber)?.doubleValue
+        )
         menu.addItem(item)
+    }
+
+    private func quotaWindowKind(_ quota: [String: Any]) -> UsageBarView.Kind? {
+        if let minutes = (quota["window_minutes"] as? NSNumber)?.doubleValue {
+            if abs(minutes - 300) < 1 { return .fiveHour }
+            if abs(minutes - 10080) < 1 { return .weekly }
+        }
+        let name = (quota["name"] as? String ?? "").lowercased()
+        let window = (quota["window"] as? String ?? "").lowercased()
+        let label = name + " " + window
+        if label.contains("weekly") || label.contains("week") || label.contains("7-day") { return .weekly }
+        if label.contains("5-hour") || label.contains("five hour") || label.contains("5h") { return .fiveHour }
+        return nil
     }
 
     private func addUsageSourceItems(to menu: NSMenu) {
@@ -518,11 +539,9 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !title.isEmpty else { return nil }
             return (title as NSString).size(withAttributes: [.font: font]).width
         }.max() ?? 0
-        let width = max(240, ceil(maxTextWidth + 16))
+        let width = max(380, ceil(maxTextWidth + 16))
         menu.minimumWidth = width
-        for item in menu.items {
-            (item.view as? UsageBarView)?.setWidth(width)
-        }
+        for item in menu.items { (item.view as? UsageBarView)?.setWidth(width) }
         menu.update()
     }
 
@@ -704,22 +723,24 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return text.hasSuffix(".0") ? String(text.dropLast(2)) + scale.1 : text + scale.1
     }
 
-    private func formatResetTime(_ value: Any?) -> String? {
-        let date: Date?
+    private func quotaResetDate(_ value: Any?) -> Date? {
         if let number = value as? NSNumber {
             let seconds = number.doubleValue
-            date = Date(timeIntervalSince1970: seconds < 1_000_000_000_000 ? seconds : seconds / 1000)
+            return Date(timeIntervalSince1970: seconds < 1_000_000_000_000 ? seconds : seconds / 1000)
         } else if let string = value as? String {
             let parser = ISO8601DateFormatter()
             if let parsed = parser.date(from: string) {
-                date = parsed
+                return parsed
             } else {
                 parser.formatOptions.insert(.withFractionalSeconds)
-                date = parser.date(from: string)
+                return parser.date(from: string)
             }
-        } else {
-            date = nil
         }
+        return nil
+    }
+
+    private func formatResetTime(_ value: Any?) -> String? {
+        let date = quotaResetDate(value)
         guard let date = date else { return nil }
         let minutes = Int(ceil(date.timeIntervalSinceNow / 60))
         guard minutes > 0 else { return "Resets now" }
@@ -822,23 +843,28 @@ private func runWorker(executable: String, arguments: [String]) -> Int32 {
 }
 
 private final class UsageBarView: NSView {
+    enum Kind { case fiveHour, weekly }
     private let remainingPercent: Double
-    private let title: String
-    private var barWidth: CGFloat = 240
+    private let kind: Kind
+    private let resetDate: Date?
+    private let windowMinutes: Double?
+    private var barWidth: CGFloat = 380
 
-    init(remainingPercent: Double, title: String) {
+    init(remainingPercent: Double, kind: Kind, resetDate: Date?, windowMinutes: Double?) {
         self.remainingPercent = min(100, max(0, remainingPercent))
-        self.title = title
-        super.init(frame: NSRect(x: 0, y: 0, width: 240, height: 19))
-        wantsLayer = true
+        self.kind = kind
+        self.resetDate = resetDate
+        self.windowMinutes = windowMinutes
+        super.init(frame: NSRect(x: 0, y: 0, width: 380, height: 26))
         setAccessibilityRole(.progressIndicator)
-        setAccessibilityValue(title)
+        setAccessibilityLabel(kind == .weekly ? "Weekly limit" : "Five hour limit")
+        setAccessibilityValue("\(Int(self.remainingPercent.rounded())) percent left")
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: barWidth, height: 19) }
+    override var intrinsicContentSize: NSSize { NSSize(width: barWidth, height: 26) }
 
     func setWidth(_ width: CGFloat) {
         barWidth = width
@@ -849,61 +875,58 @@ private final class UsageBarView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let leftPadding: CGFloat = 24
-        let rightPadding: CGFloat = 12
-        let barRect = NSRect(
-            x: leftPadding,
-            y: 0,
-            width: bounds.width - leftPadding - rightPadding,
-            height: 18
-        )
-        let radius = barRect.height / 2
-        let path = NSBezierPath(roundedRect: barRect, xRadius: radius, yRadius: radius)
-
-        NSColor(calibratedWhite: 0.16, alpha: 1).setFill()
-        path.fill()
-
-        let fillWidth = barRect.width * remainingPercent / 100
-        if fillWidth > 0 {
-            let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: fillWidth, height: barRect.height)
-            let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius)
-            usageColor.setFill()
-            fillPath.fill()
+        let icon = NSImage(systemSymbolName: kind == .weekly ? "calendar" : "clock", accessibilityDescription: nil)
+        icon?.draw(in: NSRect(x: 24, y: 7, width: 13, height: 13))
+        let label = kind == .weekly ? "Week" : "5h"
+        (label as NSString).draw(at: NSPoint(x: 44, y: 6), withAttributes: [
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor
+        ])
+        let barX: CGFloat = 92
+        let barRight = bounds.width - 108
+        let barWidth = max(20, barRight - barX)
+        let count = kind == .weekly ? 7 : 1
+        let gap: CGFloat = count == 7 ? 3 : 0
+        let segmentWidth = (barWidth - CGFloat(count - 1) * gap) / CGFloat(count)
+        let fraction = remainingPercent / 100
+        let tint: NSColor = fraction < 0.2 ? .systemRed : (fraction < 0.5 ? .systemYellow : .systemGreen)
+        for index in 0..<count {
+            let rect = NSRect(x: barX + CGFloat(index) * (segmentWidth + gap), y: 10, width: segmentWidth, height: 6)
+            let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
+            NSColor.labelColor.withAlphaComponent(0.13).setFill()
+            path.fill()
+            let fill = min(1, max(0, (fraction - Double(index) / Double(count)) * Double(count)))
+            if fill > 0 {
+                NSGraphicsContext.saveGraphicsState()
+                path.addClip()
+                tint.setFill()
+                NSRect(x: rect.minX, y: rect.minY, width: segmentWidth * CGFloat(fill), height: rect.height).fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
         }
-
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        let darkText = remainingPercent >= 50
-        let textColor: NSColor = darkText ? NSColor(calibratedRed: 0.06, green: 0.15, blue: 0.10, alpha: 1) : .white
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold),
-            .foregroundColor: textColor,
-            .paragraphStyle: paragraph
-        ]
-        if !darkText { attributes[.shadow] = textShadow }
-        let textSize = (title as NSString).size(withAttributes: attributes)
-        let textRect = NSRect(
-            x: barRect.minX + 4,
-            y: barRect.minY + (barRect.height - textSize.height) / 2,
-            width: barRect.width - 8,
-            height: textSize.height
-        )
-        (title as NSString).draw(in: textRect, withAttributes: attributes)
-    }
-
-    private var usageColor: NSColor {
-        let used = 100 - remainingPercent
-        if used <= 50 { return NSColor(calibratedRed: 0.431, green: 0.906, blue: 0.627, alpha: 1) }
-        if used <= 75 { return NSColor(calibratedRed: 0.918, green: 0.859, blue: 0.608, alpha: 1) }
-        if used <= 90 { return NSColor(calibratedRed: 0.91, green: 0.71, blue: 0.557, alpha: 1) }
-        return NSColor(calibratedRed: 0.906, green: 0.643, blue: 0.643, alpha: 1)
-    }
-
-    private var textShadow: NSShadow {
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.65)
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-        shadow.shadowBlurRadius = 2
-        return shadow
+        if let resetDate = resetDate {
+            let duration = max(1, (windowMinutes ?? (kind == .weekly ? 10080 : 300)) * 60)
+            let left = min(1, max(0, resetDate.timeIntervalSinceNow / duration))
+            let markerX = barX + barWidth * CGFloat(left)
+            NSColor.black.withAlphaComponent(0.45).setFill()
+            NSRect(x: markerX - 1.5, y: 6, width: 3, height: 14).fill()
+            NSColor.white.setFill()
+            NSRect(x: markerX - 0.75, y: 6, width: 1.5, height: 14).fill()
+        }
+        let percentText = "\(Int(remainingPercent.rounded()))%" as NSString
+        percentText.draw(in: NSRect(x: bounds.width - 102, y: 5, width: 42, height: 18), withAttributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: NSColor.labelColor
+        ])
+        if let resetDate = resetDate {
+            let seconds = max(0, resetDate.timeIntervalSinceNow)
+            let days = Int(seconds) / 86400
+            let hours = (Int(seconds) % 86400) / 3600
+            let minutes = (Int(seconds) % 3600) / 60
+            let time = days > 0 ? "\(days)d\(hours)h" : "\(hours)h\(String(format: "%02d", minutes))m"
+            (time as NSString).draw(in: NSRect(x: bounds.width - 58, y: 5, width: 56, height: 18), withAttributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ])
+        }
     }
 }

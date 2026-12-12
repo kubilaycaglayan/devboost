@@ -19,7 +19,7 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn('menu.addItem(withTitle: "Quit DevBoost"', self.swift)
 
     def test_root_menu_contains_quota_balance_and_reset_details(self):
-        for text in ("Balance:", "Resets in ", "You have \\(resetCount) usage limit"):
+        for text in ("Balance:", "Resets in ", "\\(resetCount) \\(noun) available"):
             self.assertIn(text, self.swift)
         self.assertIn('resetCount = max(0, (snapshot?["available_resets"] as? NSNumber)?.intValue ?? 0)', self.swift)
         self.assertNotIn('resetCount += 1', self.swift)
@@ -87,17 +87,16 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn('value = "B:\\(String(format: "%.2f", remaining))', self.swift)
         self.assertIn('value = "B:∞"', self.swift)
 
-    def test_percentage_quota_rows_use_compact_colored_bars(self):
+    def test_percentage_quota_rows_use_segmented_bars_and_pace_markers(self):
         self.assertIn("private final class UsageBarView: NSView", self.swift)
-        self.assertIn("item.view = UsageBarView(remainingPercent: remaining, title: title)", self.swift)
+        self.assertIn("item.view = UsageBarView(", self.swift)
         self.assertIn("private func resizeQuotaMenu(_ menu: NSMenu)", self.swift)
-        self.assertIn("let width = max(240, ceil(maxTextWidth + 16))", self.swift)
+        self.assertIn("let width = max(380, ceil(maxTextWidth + 16))", self.swift)
         self.assertIn("menu.update()", self.swift)
         self.assertIn("func setWidth(_ width: CGFloat)", self.swift)
-        self.assertIn("let leftPadding: CGFloat = 24", self.swift)
-        self.assertIn("private var usageColor: NSColor", self.swift)
-        self.assertIn("let used = 100 - remainingPercent", self.swift)
-        self.assertIn("if !darkText { attributes[.shadow] = textShadow }", self.swift)
+        self.assertIn("let count = kind == .weekly ? 7 : 1", self.swift)
+        self.assertIn("if let resetDate = resetDate", self.swift)
+        self.assertIn("windowMinutes ?? (kind == .weekly ? 10080 : 300)", self.swift)
         self.assertNotIn("NSNull()", self.swift)
         self.assertIn('name = name.replacingOccurrences(of: "Weekly Limit Remaining", with: "Weekly")', self.swift)
 
