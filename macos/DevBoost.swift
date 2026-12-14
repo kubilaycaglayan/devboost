@@ -612,7 +612,7 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for quota in quotas {
                 if value != nil { break }
                 if let percent = quotaRemainingPercent(quota) {
-                    value = "L:\(String(format: "%.0f", min(100, max(0, percent))))%"
+                    value = "\(String(format: "%.0f", min(100, max(0, percent))))%"
                 } else if let remaining = (quota["remaining"] as? NSNumber)?.doubleValue {
                     value = "L:\(compactNumber(remaining)) \(quota["unit"] as? String ?? "units")"
                 } else if let used = (quota["used"] as? NSNumber)?.doubleValue {
@@ -637,9 +637,9 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if value == nil, provider.lowercased() == "agy", snapshotHasData(snapshot) {
                 value = "-"
             }
-            if let value = value { summaries.append("\(label): \(value)") }
+            if let value = value { summaries.append("\(label) \(value)") }
         }
-        return summaries.isEmpty ? "DevBoost" : summaries.joined(separator: " | ")
+        return summaries.isEmpty ? "DevBoost" : summaries.joined(separator: " · ")
     }
 
     private func menuBarQuotas(_ quotas: [[String: Any]], provider: String) -> [[String: Any]] {
