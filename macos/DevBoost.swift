@@ -628,7 +628,8 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let balance = balances.first {
                     let currency = balance["currency"] as? String ?? "USD"
                     if let remaining = (balance["remaining"] as? NSNumber)?.doubleValue {
-                        value = "\(String(format: "%.2f", remaining)) \(currency) left"
+                        let amount = String(format: "%.2f", remaining)
+                        value = provider.lowercased() == "deepseek" ? amount : "\(amount) \(currency) left"
                     } else if let spent = (balance["spent"] as? NSNumber)?.doubleValue {
                         value = "\(String(format: "%.2f", spent)) \(currency) spent"
                     }
