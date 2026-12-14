@@ -378,15 +378,6 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             if snapshot?["credits_unlimited"] as? Bool == true {
                                 self.addIndentedItem(to: menu, title: "Credits: unlimited")
                             }
-                            let balances = snapshot?["balances"] as? [[String: Any]] ?? []
-                            for balance in balances {
-                                let currency = balance["currency"] as? String ?? "USD"
-                                if let remaining = self.moneyText(balance["remaining"]) {
-                                    self.addIndentedItem(to: menu, title: "Balance: \(remaining) \(currency) remaining")
-                                } else if let spent = self.moneyText(balance["spent"]) {
-                                    self.addIndentedItem(to: menu, title: "Balance: \(spent) \(currency) spent")
-                                }
-                            }
                         } else {
                             let message = snapshot?["message"] as? String ?? "Unavailable"
                             self.addIndentedItem(to: menu, title: message)
