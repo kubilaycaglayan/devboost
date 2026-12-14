@@ -84,9 +84,15 @@ class TestMenuBarUsage(unittest.TestCase):
     def test_status_item_supports_non_percentage_providers(self):
         self.assertIn('case "claude": return "Cl"', self.swift)
         self.assertIn('case "deepseek": return "Ds"', self.swift)
-        self.assertIn('value = "U:\\(compactNumber(used))', self.swift)
-        self.assertIn('value = "B:\\(String(format: "%.2f", remaining))', self.swift)
-        self.assertIn('value = "B:∞"', self.swift)
+        self.assertIn('case "opencode": return "OC"', self.swift)
+        self.assertIn('value = "\\(compactNumber(remaining)) \\(quota["unit"] as? String ?? "units") left"', self.swift)
+        self.assertIn('value = "\\(compactNumber(used)) \\(quota["unit"] as? String ?? "units") used"', self.swift)
+        self.assertIn('value = "\\(String(format: "%.2f", remaining)) \\(currency) left"', self.swift)
+        self.assertIn('value = "\\(String(format: "%.2f", spent)) \\(currency) spent"', self.swift)
+        self.assertIn('value = "∞ credits"', self.swift)
+        self.assertNotIn('value = "L:', self.swift)
+        self.assertNotIn('value = "U:', self.swift)
+        self.assertNotIn('value = "B:', self.swift)
 
     def test_percentage_quota_rows_use_segmented_bars_and_pace_markers(self):
         self.assertIn("private final class UsageBarView: NSView", self.swift)
@@ -118,7 +124,7 @@ class TestMenuBarUsage(unittest.TestCase):
     def test_status_item_prefers_local_usage_for_stale_codex_fallback(self):
         self.assertIn('message.contains("Showing local usage")', self.swift)
         self.assertIn('snapshot["local_usage"] as? [String: Any]', self.swift)
-        self.assertIn('value = "U:\\(compactNumber(used))', self.swift)
+        self.assertIn('value = "\\(compactNumber(used)) \\(localUsage["unit"] as? String ?? "units") used"', self.swift)
 
     def test_usage_accounts_are_checkable_and_persisted(self):
         self.assertIn("menu.autoenablesItems = false", self.swift)

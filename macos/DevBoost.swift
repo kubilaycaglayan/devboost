@@ -607,30 +607,30 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                message.contains("Showing local usage"),
                let localUsage = snapshot["local_usage"] as? [String: Any],
                let used = (localUsage["used"] as? NSNumber)?.doubleValue {
-                value = "U:\(compactNumber(used)) \(localUsage["unit"] as? String ?? "units")"
+                value = "\(compactNumber(used)) \(localUsage["unit"] as? String ?? "units") used"
             }
             for quota in quotas {
                 if value != nil { break }
                 if let percent = quotaRemainingPercent(quota) {
                     value = "\(String(format: "%.0f", min(100, max(0, percent))))%"
                 } else if let remaining = (quota["remaining"] as? NSNumber)?.doubleValue {
-                    value = "L:\(compactNumber(remaining)) \(quota["unit"] as? String ?? "units")"
+                    value = "\(compactNumber(remaining)) \(quota["unit"] as? String ?? "units") left"
                 } else if let used = (quota["used"] as? NSNumber)?.doubleValue {
-                    value = "U:\(compactNumber(used)) \(quota["unit"] as? String ?? "units")"
+                    value = "\(compactNumber(used)) \(quota["unit"] as? String ?? "units") used"
                 }
                 if value != nil { break }
             }
             if value == nil, snapshot["credits_unlimited"] as? Bool == true {
-                value = "B:∞"
+                value = "∞ credits"
             }
             if value == nil {
                 let balances = snapshot["balances"] as? [[String: Any]] ?? []
                 if let balance = balances.first {
                     let currency = balance["currency"] as? String ?? "USD"
                     if let remaining = (balance["remaining"] as? NSNumber)?.doubleValue {
-                        value = "B:\(String(format: "%.2f", remaining)) \(currency)"
+                        value = "\(String(format: "%.2f", remaining)) \(currency) left"
                     } else if let spent = (balance["spent"] as? NSNumber)?.doubleValue {
-                        value = "U:\(String(format: "%.2f", spent)) \(currency)"
+                        value = "\(String(format: "%.2f", spent)) \(currency) spent"
                     }
                 }
             }
