@@ -210,6 +210,43 @@
       const caption = remaining ? `<div class="usage-meter-caption">${escapeHtml(remaining)}</div>` : "";
       return `<div class="usage-quota"><div class="usage-meter-header"><span>${name}</span>${reset ? `<small class="usage-meter-reset">${escapeHtml(reset)}</small>` : ""}</div><div class="usage-meter ${usageGrade(percent)}" role="meter" aria-label="${name} remaining quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${rounded}"><span style="width:${remainingPercent.toFixed(2)}%"></span><strong class="usage-meter-label">${rounded}% left</strong></div>${caption}</div>`;
     }
+    function renderAccountQuotas(account, quotas) {
+      const seenGroups = new Set();
+      const hiddenGroups = new Set(account.hidden_menubar_groups || []);
+      return quotas.map(quota => {
+        let toggle = "";
+        const name = String(quota.name || "");
+        const separator = name.indexOf(" · ");
+        if (account.provider === "agy" && separator > 0) {
+          const group = name.slice(0, separator);
+          if (!/gemini/i.test(group) && !seenGroups.has(group)) {
+            seenGroups.add(group);
+            const idArg = escapeHtml(JSON.stringify(String(account.id || "")));
+            const groupArg = escapeHtml(JSON.stringify(group));
+            toggle = `<label class="usage-menubar-group-toggle"><input type="checkbox" ${hiddenGroups.has(group) ? "" : "checked"} onchange="toggleAgyMenubarGroup(${idArg}, ${groupArg}, this)"><span>Show ${escapeHtml(group)} in menubar</span></label>`;
+          }
+        }
+        return toggle + renderUsageQuota(quota);
+      }).join("");
+    }
+    async function toggleAgyMenubarGroup(accountId, group, input) {
+      input.disabled = true;
+      try {
+        const response = await fetch("/api/usage/accounts/menubar-group", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({id: accountId, group, visible: input.checked})
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.message || "Could not save menubar group setting");
+        const account = usageAccounts.find(item => item.id === accountId);
+        if (account) account.hidden_menubar_groups = data.account.hidden_menubar_groups || [];
+      } catch (error) {
+        input.checked = !input.checked;
+        showToast(error.message || "Could not save menubar group setting");
+      } finally {
+        input.disabled = false;
+      }
+    }
     function usageUpdated(snapshot) {
       const timestamp = snapshot && (snapshot.last_valid_query_at || (snapshot.ok && !snapshot.stale && snapshot.updated_at));
       if (!timestamp) return "—";
@@ -341,7 +378,7 @@
         const resetCount = a.provider === "codex" ? (s.available_resets || 0) : 0;
         const resetSummary = resetCount ? `<span class="usage-reset-summary" role="status" aria-label="${resetCount} usage limit resets available">${resetCount}X RESETS</span>` : "";
         const warning = s.stale ? `<div class="usage-stale" role="status">Stale · ${escapeHtml(s.message || "Live quota could not be verified.")}</div>` : "";
-        const quotas = warning + resetSummary + ((s.quotas || []).map(renderUsageQuota).join("") || (s.ok ? "No quota data" : escapeHtml(s.message || "Unavailable")));
+        const quotas = warning + resetSummary + (renderAccountQuotas(a, s.quotas || []) || (s.ok ? "No quota data" : escapeHtml(s.message || "Unavailable")));
         const balances = a.provider === "codex" && s.credits_unlimited ? "Unlimited credits" : ((s.balances || []).map(b => `${b.name ? escapeHtml(b.name) + ": " : ""}${b.remaining != null ? `${usageNumber(b.remaining)} ${escapeHtml(b.currency || "USD")}` : (b.spent != null ? `spent ${usageNumber(b.spent)} ${escapeHtml(b.currency || "USD")}` : "—")}`).join("<br>") || "—");
         const accountId = escapeHtml(JSON.stringify(String(a.id || "")));
         const source = (a.provider === "codex" || a.provider === "agy" || a.provider === "claude" || a.provider === "deepseek") ? `<div class="usage-source">${escapeHtml(s.source || "Awaiting live query")}${s.plan_type ? " · " + escapeHtml(s.plan_type) : ""}</div>` : "";

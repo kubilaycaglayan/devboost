@@ -260,6 +260,8 @@
     }
 
     .usage-quota { min-width: 165px; margin: 3px 0 8px; }
+    .usage-menubar-group-toggle { display: flex; align-items: center; gap: 7px; margin: 12px 0 7px; color: var(--text-muted); font-size: 12px; cursor: pointer; }
+    .usage-menubar-group-toggle input { accent-color: var(--accent); cursor: pointer; }
     .usage-quota:last-child { margin-bottom: 0; }
     .usage-meter-header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; white-space: nowrap; color: var(--text); font-size: 13px; line-height: 1.3; }
     .usage-meter-reset { color: var(--text-muted); font: 12px/1.3 var(--font-mono); }

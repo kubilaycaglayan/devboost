@@ -58,7 +58,7 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn('URL(string: "\\(baseURL)/api/servers/active")!', self.swift)
         self.assertIn('let webActiveID = root?["active_server_id"] as? String', self.swift)
         self.assertIn('URLQueryItem(name: "server", value: sourceID)', self.swift)
-        self.assertIn('private func requestUsage(url: URL)', self.swift)
+        self.assertIn('private func requestUsage(url: URL, cachedOnly: Bool = false)', self.swift)
 
     def test_usage_request_authenticates_with_backend_session(self):
         self.assertIn("private let dashboardSessionToken = UUID().uuidString", self.swift)
@@ -147,6 +147,12 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn('value = "-"', self.swift)
         # Popup dropdown still renders every quota returned in the snapshot.
         self.assertIn('let quotas = snapshot?["quotas"] as? [[String: Any]] ?? []', self.swift)
+        self.assertIn('let hiddenGroups = Set(account["hidden_menubar_groups"] as? [String] ?? [])', self.swift)
+        self.assertIn('hiddenGroups.contains(group)', self.swift)
+        self.assertIn('withTimeInterval: 1, repeats: true', self.swift)
+        self.assertIn('URLQueryItem(name: "cached_only", value: "1")', self.swift)
+        self.assertIn('if cachedOnly && visibility == self.lastUsageGroupVisibility && !self.usageMenuNeedsRebuild { return }', self.swift)
+        self.assertIn('requestUsage(sourceID: selectedUsageSourceID ?? "local", force: false, cachedOnly: true)', self.swift)
 
 
 if __name__ == "__main__":

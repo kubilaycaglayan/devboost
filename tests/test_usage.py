@@ -253,6 +253,32 @@ class TestUsageMonitoring(unittest.TestCase):
             ("Claude and GPT models · Weekly Limit Remaining", 72),
         ])
 
+    def test_agy_menubar_group_visibility_is_per_account_and_preserves_snapshots(self):
+        first = devboost.save_usage_account({"provider": "agy", "name": "work"})
+        second = devboost.save_usage_account({"provider": "agy", "name": "personal"})
+        cfg = devboost.load_config()
+        cfg.setdefault("usage_snapshots", {})[first["id"]] = {"quotas": [{"name": "Claude and GPT models · Weekly"}]}
+        devboost.save_config(cfg)
+        updated = devboost.set_agy_menubar_group_visibility(first["id"], "Claude and GPT models", False)
+        self.assertEqual(updated["hidden_menubar_groups"], ["Claude and GPT models"])
+        self.assertEqual(devboost.get_usage_accounts()[1]["hidden_menubar_groups"], [])
+        self.assertIn(first["id"], devboost.load_config()["usage_snapshots"])
+        updated = devboost.set_agy_menubar_group_visibility(first["id"], "Claude and GPT models", True)
+        self.assertEqual(updated["hidden_menubar_groups"], [])
+        with self.assertRaises(ValueError):
+            devboost.set_agy_menubar_group_visibility(first["id"], "Gemini Models", False)
+        with self.assertRaises(ValueError):
+            devboost.set_agy_menubar_group_visibility(second["id"], "Claude and GPT models", "false")
+
+    def test_slow_agy_refresh_returns_latest_menubar_visibility(self):
+        account = devboost.save_usage_account({"provider": "agy", "name": "work"})
+        def read_usage(_account, server=None):
+            devboost.set_agy_menubar_group_visibility(account["id"], "Claude and GPT models", False)
+            return {"quotas": [{"name": "Claude and GPT models · Weekly", "remaining": 50, "unit": "%"}]}
+        with patch.object(devboost, "_read_agy_usage", side_effect=read_usage):
+            status = devboost.get_usage_status(refresh=True)
+        self.assertEqual(status["accounts"][0]["hidden_menubar_groups"], ["Claude and GPT models"])
+
     def test_agy_failure_keeps_last_live_values_as_stale(self):
         account = devboost.save_usage_account({"provider": "agy", "name": "work"})
         live = {"source": "Agy live usage", "quotas": [{"remaining": 72, "unit": "%"}], "balances": []}

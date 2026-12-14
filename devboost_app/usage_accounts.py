@@ -21,13 +21,14 @@ class _RuntimeGlobals(dict):
             raise KeyError(key) from exc
 
 
-_FUNCTIONS = ["get_usage_accounts","refresh_usage_account","get_usage_status","save_usage_account","remove_usage_account","reorder_usage_accounts"]
+_FUNCTIONS = ["get_usage_accounts","refresh_usage_account","get_usage_status","save_usage_account","set_agy_menubar_group_visibility","remove_usage_account","reorder_usage_accounts"]
 
 
 def get_usage_accounts(cfg=None):
     cfg = cfg if cfg is not None else load_config()
     return [{"id": a.get("id"), "provider": a.get("provider"), "name": a.get("name"),
              "enabled": bool(a.get("enabled", True)),
+             "hidden_menubar_groups": list(a.get("hidden_menubar_groups") or []) if a.get("provider") == "agy" else [],
              "has_command": bool(a.get("usage_command") or a.get("command") or _provider_default_command(a.get("provider")) or a.get("provider") in ("codex", "claude")),
              "has_balance_url": bool(a.get("balance_url") or a.get("usage_url")),
              # These are configuration metadata, not credentials, and are
@@ -170,6 +171,7 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
             return True
     due = [] if cached_only else [a for a in accounts if refresh or snapshot_key(a) not in snapshots or live_quota_due(a)]
     changed = bool(due)
+    updated_keys = []
     if due:
         # A broken/slow provider must not serialize all other accounts.
         with ThreadPoolExecutor(max_workers=min(8, len(due))) as pool:
@@ -196,8 +198,17 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
                 if not result.get("ok") and previous.get("last_valid_query_at"):
                     result["last_valid_query_at"] = previous["last_valid_query_at"]
                 snapshots[key] = result
+                updated_keys.append(key)
     if changed:
-        save_config(cfg)
+        # Provider queries can take seconds. Merge only their snapshot results
+        # into current config so a dashboard setting changed meanwhile survives.
+        latest = load_config()
+        latest_snapshots = latest.setdefault("usage_snapshots", {})
+        for key in updated_keys:
+            latest_snapshots[key] = snapshots[key]
+        save_config(latest)
+        cfg = load_config()
+        snapshots = cfg.setdefault("usage_snapshots", {})
     account_rows = get_usage_accounts(cfg)
     enabled_ids = {a.get("id") for a in accounts}
     account_rows = [a for a in account_rows if a.get("id") in enabled_ids]
@@ -246,6 +257,27 @@ def save_usage_account(data):
                 cfg["usage_snapshots"].pop(key, None)
     save_config(cfg)
     return next(a for a in get_usage_accounts(cfg) if a["id"] == aid)
+
+def set_agy_menubar_group_visibility(account_id, group, visible):
+    if not isinstance(group, str) or not group.strip() or len(group) > 120 or " · " in group:
+        raise ValueError("invalid Agy group name")
+    group = group.strip()
+    if "gemini" in group.lower():
+        raise ValueError("the primary Gemini group is always shown")
+    if not isinstance(visible, bool):
+        raise ValueError("visible must be a boolean")
+    cfg = load_config()
+    account = next((a for a in cfg.get("usage_accounts", []) if a.get("id") == account_id), None)
+    if not account or account.get("provider") != "agy":
+        raise ValueError("Agy account not found")
+    hidden = set(account.get("hidden_menubar_groups") or [])
+    if visible:
+        hidden.discard(group)
+    else:
+        hidden.add(group)
+    account["hidden_menubar_groups"] = sorted(hidden)
+    save_config(cfg)
+    return next(a for a in get_usage_accounts(cfg) if a["id"] == account_id)
 
 def remove_usage_account(account_id):
     cfg = load_config()

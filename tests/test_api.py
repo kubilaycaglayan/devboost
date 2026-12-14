@@ -645,6 +645,12 @@ process.stdout.write(JSON.stringify([
             self.assertEqual(response.status, 200)
         get_usage.assert_called_once_with(refresh=True, account_id="work")
 
+    @patch("dashboard.http.get_usage_status", return_value={"accounts": [], "snapshots": {}})
+    def test_api_usage_get_supports_cached_menubar_refresh(self, get_usage):
+        with urllib.request.urlopen(self.base_url + "/api/usage?cached_only=1") as response:
+            self.assertEqual(response.status, 200)
+        get_usage.assert_called_once_with(refresh=False, account_id=None, cached_only=True)
+
     @patch("dashboard.http.get_usage_status", return_value={"accounts": [], "snapshots": {}, "server_id": "box"})
     def test_api_usage_get_targets_selected_server(self, get_usage):
         with urllib.request.urlopen(self.base_url + "/api/usage?server=box&refresh=1") as response:

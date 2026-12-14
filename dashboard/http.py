@@ -166,8 +166,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             try:
                 aid = query.get("account", [None])[0]
                 refresh = query.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                cached_only = query.get("cached_only", ["0"])[0].lower() in ("1", "true", "yes")
                 srv = self._server_param(query)
                 kwargs = {"refresh": refresh, "account_id": aid}
+                if cached_only:
+                    kwargs["cached_only"] = True
                 if srv:
                     kwargs["server_ref"] = srv
                     if not self._server_is_connected(srv):
@@ -423,6 +426,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path == "/api/usage/accounts":
             try:
                 self._send_json({"ok": True, "account": save_usage_account(body)})
+            except ValueError as e:
+                self._send_json({"ok": False, "message": str(e)}, status=400)
+        elif path == "/api/usage/accounts/menubar-group":
+            try:
+                account = set_agy_menubar_group_visibility(body.get("id"), body.get("group"), body.get("visible"))
+                self._send_json({"ok": True, "account": account})
             except ValueError as e:
                 self._send_json({"ok": False, "message": str(e)}, status=400)
         elif path == "/api/usage/accounts/reorder":

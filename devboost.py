@@ -818,6 +818,10 @@ def save_usage_account(*args, **kwargs):
     return usage_accounts.invoke("save_usage_account", sys.modules[__name__], *args, **kwargs)
 
 
+def set_agy_menubar_group_visibility(*args, **kwargs):
+    return usage_accounts.invoke("set_agy_menubar_group_visibility", sys.modules[__name__], *args, **kwargs)
+
+
 def remove_usage_account(*args, **kwargs):
     return usage_accounts.invoke("remove_usage_account", sys.modules[__name__], *args, **kwargs)
 

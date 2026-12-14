@@ -102,12 +102,16 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusMenu: NSMenu?
     private var usageStatusMenuItem: NSMenuItem?
     private var usageTimer: Timer?
+    private var usageSettingsTimer: Timer?
     private var usageStatusTimer: Timer?
     private var menubarTimer: Timer?
     private var interruptSource: DispatchSourceSignal?
     private var usageMenuNeedsRebuild = false
     private var usageMenuIsOpen = false
     private var usageIsLoading = false
+    private var lastUsageGroupVisibility: [String: [String]] = [:]
+    private var nextUsageRequestID = 0
+    private var lastVisibilityChangeRequestID = 0
     private var lastUsageSyncAt: Date?
     private var selectedUsageAccountIDs: Set<String> = Set(
         UserDefaults.standard.stringArray(forKey: DevBoostApp.selectedUsageAccountsKey) ?? []
@@ -136,6 +140,10 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the cached usage response frequently so menu headings pick up a
         // rename promptly; provider adapters still refresh on their own cadence.
         usageTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refreshUsage() }
+        usageSettingsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self = self, self.lastUsageSyncAt != nil else { return }
+            self.requestUsage(sourceID: self.selectedUsageSourceID ?? "local", force: false, cachedOnly: true)
+        }
         let statusTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.updateUsageMenuStatus() }
         RunLoop.main.add(statusTimer, forMode: .common)
         usageStatusTimer = statusTimer
@@ -147,6 +155,7 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         usageTimer?.invalidate()
+        usageSettingsTimer?.invalidate()
         usageStatusTimer?.invalidate()
         menubarTimer?.invalidate()
         backend?.terminate()
@@ -209,10 +218,9 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         usageMenuIsOpen = false
         guard usageMenuNeedsRebuild else { return }
-        usageMenuNeedsRebuild = false
         // Apply the latest provider rows only after the menu is closed. This
         // avoids replacing visible NSMenuItems while AppKit is tracking them.
-        refreshUsage()
+        requestUsage(sourceID: selectedUsageSourceID ?? "local", force: false, cachedOnly: true)
     }
 
     private func refreshUsage(force: Bool = false) {
@@ -243,24 +251,28 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.resume()
     }
 
-    private func requestUsage(sourceID: String, force: Bool) {
+    private func requestUsage(sourceID: String, force: Bool, cachedOnly: Bool = false) {
         let baseURL = "http://127.0.0.1:\(dashboardPort())"
         var components = URLComponents(string: "\(baseURL)/api/usage")!
         var queryItems: [URLQueryItem] = []
         if sourceID != "local" { queryItems.append(URLQueryItem(name: "server", value: sourceID)) }
         if force { queryItems.append(URLQueryItem(name: "refresh", value: "1")) }
+        if cachedOnly { queryItems.append(URLQueryItem(name: "cached_only", value: "1")) }
         components.queryItems = queryItems.isEmpty ? nil : queryItems
-        requestUsage(url: components.url!)
+        requestUsage(url: components.url!, cachedOnly: cachedOnly)
     }
 
-    private func requestUsage(url: URL) {
+    private func requestUsage(url: URL, cachedOnly: Bool = false) {
+        nextUsageRequestID += 1
+        let requestID = nextUsageRequestID
         var request = URLRequest(url: url)
         request.setValue("devboost_session=\(dashboardSessionToken)", forHTTPHeaderField: "Cookie")
         URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
             guard let self = self else { return }
             let root = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             DispatchQueue.main.async {
-                self.usageIsLoading = false
+                if !cachedOnly { self.usageIsLoading = false }
+                if requestID < self.lastVisibilityChangeRequestID { return }
                 guard let root = root,
                       let accounts = root["accounts"] as? [[String: Any]],
                       let snapshots = root["snapshots"] as? [String: Any],
@@ -268,6 +280,15 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.updateUsageMenuStatus()
                     return
                 }
+                let visibility = Dictionary(uniqueKeysWithValues: accounts.compactMap { account -> (String, [String])? in
+                    guard let id = account["id"] as? String else { return nil }
+                    return (id, account["hidden_menubar_groups"] as? [String] ?? [])
+                })
+                if cachedOnly && visibility == self.lastUsageGroupVisibility && !self.usageMenuNeedsRebuild { return }
+                if visibility != self.lastUsageGroupVisibility {
+                    self.lastVisibilityChangeRequestID = requestID
+                }
+                self.lastUsageGroupVisibility = visibility
                 // A new installation has no selection preference yet. Show
                 // every enabled account in the compact menubar title so a
                 // newly configured Claude account is not silently omitted.
@@ -283,13 +304,16 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         UserDefaults.standard.set(Array(initialSelection).sorted(), forKey: DevBoostApp.selectedUsageAccountsKey)
                     }
                 }
-                self.lastUsageSyncAt = Date()
-                self.setUsageMenuStatus(self.usageSyncStatus())
+                if !cachedOnly {
+                    self.lastUsageSyncAt = Date()
+                    self.setUsageMenuStatus(self.usageSyncStatus())
+                }
                 self.setStatusItemTitle(self.menuBarUsageTitle(accounts: accounts, snapshots: snapshots))
                 if self.usageMenuIsOpen {
                     self.usageMenuNeedsRebuild = true
                     return
                 }
+                self.usageMenuNeedsRebuild = false
                 menu.removeAllItems()
                 menu.minimumWidth = 240
                 menu.addItem(withTitle: "Open Dashboard", action: #selector(DevBoostApp.openDashboard), keyEquivalent: "o")
@@ -323,6 +347,7 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         menu.addItem(heading)
                         if self.snapshotHasData(snapshot) {
                             let quotas = snapshot?["quotas"] as? [[String: Any]] ?? []
+                            let hiddenGroups = Set(account["hidden_menubar_groups"] as? [String] ?? [])
                             var resetCount = 0
                             var lastGroup = ""
                             if provider.lowercased() == "codex" {
@@ -331,6 +356,12 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 resetCount = max(0, (snapshot?["available_resets"] as? NSNumber)?.intValue ?? 0)
                             }
                             for quota in quotas {
+                                if provider.lowercased() == "agy",
+                                   let rawName = quota["name"] as? String,
+                                   let group = rawName.components(separatedBy: " · ").first,
+                                   rawName.contains(" · "), hiddenGroups.contains(group) {
+                                    continue
+                                }
                                 if provider.lowercased() == "agy",
                                    let rawName = quota["name"] as? String,
                                    let group = rawName.components(separatedBy: " · ").first,
