@@ -113,8 +113,9 @@ async function dropAt(kind, targetId, before = false) {
 }
 async function assertOrder(expected) {
   const json = JSON.stringify(expected);
-  await until(`JSON.stringify([...document.querySelectorAll('#tabs-bar [data-server-id]')].map(el => el.dataset.serverId)) === ${JSON.stringify(json)}`,
-    `Top tabs did not reach order ${json}`);
+  // Tabs and cards update optimistically. Wait for the save before reading persisted order.
+  await until(`!serverOrderSaving && JSON.stringify([...document.querySelectorAll('#tabs-bar [data-server-id]')].map(el => el.dataset.serverId)) === ${JSON.stringify(json)}`,
+    `Top tabs did not settle on order ${json}`);
   assert.deepEqual(await evaluate("[...document.querySelectorAll('#server-management-list [data-server-id]')].map(el => el.dataset.serverId)"), expected);
   assert.deepEqual(await evaluate("fetch('/api/servers').then(r => r.json()).then(data => data.servers.map(s => s.id))"), expected,
     "Order must persist through the real API/configuration");

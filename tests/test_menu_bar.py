@@ -18,8 +18,9 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn('menu.addItem(withTitle: "Open Dashboard"', self.swift)
         self.assertIn('menu.addItem(withTitle: "Quit DevBoost"', self.swift)
 
-    def test_root_menu_contains_quota_balance_and_reset_details(self):
-        for text in ("Balance:", "Resets in ", "\\(resetCount) \\(noun) available"):
+    def test_root_menu_contains_quota_and_reset_details_without_balance_banner(self):
+        self.assertNotIn("Balance:", self.swift)
+        for text in ("Resets in ", "\\(resetCount) \\(noun) available"):
             self.assertIn(text, self.swift)
         self.assertIn('resetCount = max(0, (snapshot?["available_resets"] as? NSNumber)?.intValue ?? 0)', self.swift)
         self.assertNotIn('resetCount += 1', self.swift)
@@ -30,8 +31,6 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn('indentationLevel: 2', self.swift)
         self.assertIn("compactNumber(max(0, limit - used))", self.swift)
         self.assertIn("item.isEnabled = true", self.swift)
-        self.assertIn("self.moneyText(balance[\"remaining\"])", self.swift)
-        self.assertIn('return String(format: "%.2f", number.doubleValue)', self.swift)
 
     def test_menu_bar_follows_quota_order_and_omits_empty_accounts(self):
         self.assertIn("let orderedAccounts = accounts.filter", self.swift)
