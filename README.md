@@ -8,6 +8,21 @@
 
 ## Features
 
+### Menu bar and Live Activities
+
+Keep an eye on usage without opening the dashboard: from the macOS menu bar item or an iOS Live Activity on the lock screen.
+
+<table align="center">
+  <tr>
+    <th>macOS menu bar</th>
+    <th>iOS Live Activity</th>
+  </tr>
+  <tr>
+    <td><a href="assets/screenshots/menubar-item.png"><img src="assets/screenshots/menubar-item.png" alt="macOS menu bar item" height="360"></a></td>
+    <td><a href="assets/screenshots/mobile-live-activities.png"><img src="assets/screenshots/mobile-live-activities.png" alt="iOS Live Activity" height="360"></a></td>
+  </tr>
+</table>
+
 ### Overview
 
 One home screen per server summarizes forwards, Docker, folder syncs, services, and AI usage, on the desktop dashboard and the iOS app.
@@ -108,21 +123,6 @@ Track usage windows, limits, and balances for supported AI provider accounts on 
   <tr>
     <td><a href="assets/screenshots/desktop-usages.png"><img src="assets/screenshots/desktop-usages.png" alt="Desktop AI usage" height="360"></a></td>
     <td><a href="assets/screenshots/mobile-usage.png"><img src="assets/screenshots/mobile-usage.png" alt="Mobile AI usage" height="360"></a></td>
-  </tr>
-</table>
-
-### Menu bar and Live Activities
-
-Keep an eye on usage without opening the dashboard: from the macOS menu bar item or an iOS Live Activity on the lock screen.
-
-<table align="center">
-  <tr>
-    <th>macOS menu bar</th>
-    <th>iOS Live Activity</th>
-  </tr>
-  <tr>
-    <td><a href="assets/screenshots/menubar-item.png"><img src="assets/screenshots/menubar-item.png" alt="macOS menu bar item" height="360"></a></td>
-    <td><a href="assets/screenshots/mobile-live-activities.png"><img src="assets/screenshots/mobile-live-activities.png" alt="iOS Live Activity" height="360"></a></td>
   </tr>
 </table>
 
