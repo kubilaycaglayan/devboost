@@ -395,9 +395,9 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     for balance in balances {
                                         let currency = balance["currency"] as? String ?? "USD"
                                         if let remaining = (balance["remaining"] as? NSNumber)?.doubleValue {
-                                            self.addIndentedItem(to: menu, title: "\(self.compactNumber(remaining)) \(currency) left")
+                                            self.addIndentedItem(to: menu, title: "\(self.deepSeekBalanceNumber(remaining)) \(currency) left")
                                         } else if let spent = (balance["spent"] as? NSNumber)?.doubleValue {
-                                            self.addIndentedItem(to: menu, title: "\(self.compactNumber(spent)) \(currency) spent")
+                                            self.addIndentedItem(to: menu, title: "\(self.deepSeekBalanceNumber(spent)) \(currency) spent")
                                         }
                                     }
                                 }
@@ -825,6 +825,10 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let precision = scale.0 == 1 || abs(scaled) >= 100 ? 0 : 1
         let text = String(format: "%.*f", precision, scaled)
         return text.hasSuffix(".0") ? String(text.dropLast(2)) + scale.1 : text + scale.1
+    }
+
+    private func deepSeekBalanceNumber(_ value: Double) -> String {
+        abs(value) < 100 ? String(format: "%.2f", value) : compactNumber(value)
     }
 
     private func quotaResetDate(_ value: Any?) -> Date? {

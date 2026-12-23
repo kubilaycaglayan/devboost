@@ -99,8 +99,9 @@ class TestMenuBarUsage(unittest.TestCase):
     def test_deepseek_balance_is_rendered_in_dropdown_without_balance_label(self):
         self.assertIn('if provider.lowercased() == "deepseek" {', self.swift)
         self.assertIn('let balances = snapshot?["balances"] as? [[String: Any]] ?? []', self.swift)
-        self.assertIn('self.addIndentedItem(to: menu, title: "\\(self.compactNumber(remaining)) \\(currency) left")', self.swift)
-        self.assertIn('self.addIndentedItem(to: menu, title: "\\(self.compactNumber(spent)) \\(currency) spent")', self.swift)
+        self.assertIn('self.addIndentedItem(to: menu, title: "\\(self.deepSeekBalanceNumber(remaining)) \\(currency) left")', self.swift)
+        self.assertIn('self.addIndentedItem(to: menu, title: "\\(self.deepSeekBalanceNumber(spent)) \\(currency) spent")', self.swift)
+        self.assertIn('abs(value) < 100 ? String(format: "%.2f", value) : compactNumber(value)', self.swift)
         self.assertNotIn('title: "Topped up"', self.swift)
 
     def test_percentage_quota_rows_use_segmented_bars_and_pace_markers(self):
