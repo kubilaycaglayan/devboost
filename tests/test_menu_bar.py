@@ -37,6 +37,8 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn("self.snapshotHasData", self.swift)
         self.assertIn("No usage data available", self.swift)
         self.assertIn('let quotas = snapshot["quotas"] as? [[String: Any]] ?? []', self.swift)
+        self.assertIn('account["show_in_menubar_dropdown"] as? Bool != false', self.swift)
+        self.assertIn('["__dropdown__", account["show_in_menubar_dropdown"] as? Bool == false ? "hidden" : "shown"]', self.swift)
 
     def test_opening_menu_forces_a_quota_refresh(self):
         self.assertIn("NSMenuDelegate", self.swift)
@@ -94,6 +96,13 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertNotIn('value = "U:', self.swift)
         self.assertNotIn('value = "B:', self.swift)
 
+    def test_deepseek_balance_is_rendered_in_dropdown_without_balance_label(self):
+        self.assertIn('if provider.lowercased() == "deepseek" {', self.swift)
+        self.assertIn('let balances = snapshot?["balances"] as? [[String: Any]] ?? []', self.swift)
+        self.assertIn('self.addIndentedItem(to: menu, title: "\\(self.compactNumber(remaining)) \\(currency) left")', self.swift)
+        self.assertIn('self.addIndentedItem(to: menu, title: "\\(self.compactNumber(spent)) \\(currency) spent")', self.swift)
+        self.assertNotIn('title: "Topped up"', self.swift)
+
     def test_percentage_quota_rows_use_segmented_bars_and_pace_markers(self):
         self.assertIn("private final class UsageBarView: NSView", self.swift)
         self.assertIn("item.view = UsageBarView(", self.swift)
@@ -143,19 +152,24 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn("selectUsageSourceButton", self.swift)
         self.assertIn("toggleUsageAccountButton", self.swift)
 
-    def test_agy_menubar_title_prefers_5h_and_ignores_other_models(self):
+    def test_agy_menubar_title_uses_selected_groups_and_prefers_5h(self):
         self.assertIn("private func menuBarQuotas(_ quotas: [[String: Any]], provider: String)", self.swift)
-        self.assertIn("private func isPrimaryAgyQuota(_ quota: [String: Any]) -> Bool", self.swift)
         self.assertIn("private func isFiveHourQuota(_ quota: [String: Any]) -> Bool", self.swift)
-        self.assertIn('name.range(of: " · ")', self.swift)
-        self.assertIn('.contains("gemini")', self.swift)
+        self.assertIn('let selectedGroups = account["menubar_title_groups"] as? [String] ?? []', self.swift)
+        self.assertIn('let groups = savedOrder.filter { selectedGroups.contains($0) }', self.swift)
+        self.assertIn('case "Gemini Models": title = "Agy"', self.swift)
+        self.assertIn('case "Claude and GPT models": title = "Oth"', self.swift)
+        self.assertIn('case "Credits": title = nil', self.swift)
+        self.assertIn('"\\(compactNumber($0.doubleValue)) cts"', self.swift)
+        self.assertIn('summaries.append(title.map { "\\($0) \\(value)" } ?? value)', self.swift)
         self.assertIn('["5h", "5-hour", "five_hour", "five hour"].contains(window)', self.swift)
-        self.assertIn('if value == nil, provider.lowercased() == "agy", snapshotHasData(snapshot)', self.swift)
-        self.assertIn('value = "-"', self.swift)
-        # Popup dropdown still renders every quota returned in the snapshot.
         self.assertIn('let quotas = snapshot?["quotas"] as? [[String: Any]] ?? []', self.swift)
         self.assertIn('let hiddenGroups = Set(account["hidden_menubar_groups"] as? [String] ?? [])', self.swift)
-        self.assertIn('hiddenGroups.contains(group)', self.swift)
+        self.assertIn('for group in orderedGroups where !hiddenGroups.contains(group)', self.swift)
+        self.assertIn('agyTitleGroupMenuItem(accountID: aid, group: group,', self.swift)
+        self.assertNotIn('title: "Show in menu bar item"', self.swift)
+        self.assertNotIn('self.addIndentedItem(to: menu, title: group.replacingOccurrences', self.swift)
+        self.assertIn('toggleAgyTitleGroupButton', self.swift)
         self.assertIn('withTimeInterval: 1, repeats: true', self.swift)
         self.assertIn('URLQueryItem(name: "cached_only", value: "1")', self.swift)
         self.assertIn('if cachedOnly && visibility == self.lastUsageGroupVisibility && !self.usageMenuNeedsRebuild { return }', self.swift)

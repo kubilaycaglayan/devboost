@@ -63,6 +63,7 @@ enum DevBoostMain {
 final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private final class MenuToggleButton: NSButton {
         let menuIdentifier: String
+        var agyGroup: String?
 
         init(
             identifier: String,
@@ -282,7 +283,10 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 let visibility = Dictionary(uniqueKeysWithValues: accounts.compactMap { account -> (String, [String])? in
                     guard let id = account["id"] as? String else { return nil }
-                    return (id, account["hidden_menubar_groups"] as? [String] ?? [])
+                    return (id, (account["hidden_menubar_groups"] as? [String] ?? [])
+                        + ["__order__"] + (account["agy_group_order"] as? [String] ?? [])
+                        + ["__title__"] + (account["menubar_title_groups"] as? [String] ?? [])
+                        + ["__dropdown__", account["show_in_menubar_dropdown"] as? Bool == false ? "hidden" : "shown"])
                 })
                 if cachedOnly && visibility == self.lastUsageGroupVisibility && !self.usageMenuNeedsRebuild { return }
                 if visibility != self.lastUsageGroupVisibility {
@@ -329,7 +333,9 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // order. Keep that order here so dragging a row also moves
                 // its menu-bar section.
                 let orderedAccounts = accounts.filter { account in
-                    ((account["enabled"] as? Bool) ?? true) && self.snapshotHasData(snapshots[account["id"] as? String ?? ""] as? [String: Any])
+                    ((account["enabled"] as? Bool) ?? true) &&
+                    (account["show_in_menubar_dropdown"] as? Bool != false) &&
+                    self.snapshotHasData(snapshots[account["id"] as? String ?? ""] as? [String: Any])
                 }
                 if orderedAccounts.isEmpty {
                     menu.addItem(withTitle: "No usage data available", action: nil, keyEquivalent: "")
@@ -348,28 +354,53 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         if self.snapshotHasData(snapshot) {
                             let quotas = snapshot?["quotas"] as? [[String: Any]] ?? []
                             let hiddenGroups = Set(account["hidden_menubar_groups"] as? [String] ?? [])
+                            let titleGroups = Set(account["menubar_title_groups"] as? [String] ?? [])
                             var resetCount = 0
-                            var lastGroup = ""
                             if provider.lowercased() == "codex" {
                                 // Codex's available reset credits are distinct
                                 // from its primary and secondary quota windows.
                                 resetCount = max(0, (snapshot?["available_resets"] as? NSNumber)?.intValue ?? 0)
                             }
-                            for quota in quotas {
-                                if provider.lowercased() == "agy",
-                                   let rawName = quota["name"] as? String,
-                                   let group = rawName.components(separatedBy: " · ").first,
-                                   rawName.contains(" · "), hiddenGroups.contains(group) {
-                                    continue
+                            if provider.lowercased() == "agy" {
+                                let balances = snapshot?["balances"] as? [[String: Any]] ?? []
+                                let credits = balances.first { ($0["currency"] as? String) == "credits" }
+                                var liveGroups: [String] = []
+                                for quota in quotas {
+                                    let rawName = quota["name"] as? String ?? ""
+                                    let group = rawName.components(separatedBy: " · ").first ?? "Agy models"
+                                    if !liveGroups.contains(group) { liveGroups.append(group) }
                                 }
-                                if provider.lowercased() == "agy",
-                                   let rawName = quota["name"] as? String,
-                                   let group = rawName.components(separatedBy: " · ").first,
-                                   rawName.contains(" · "), group != lastGroup {
-                                    self.addIndentedItem(to: menu, title: group.replacingOccurrences(of: " Models", with: ""))
-                                    lastGroup = group
+                                if credits != nil { liveGroups.append("Credits") }
+                                let savedOrder = account["agy_group_order"] as? [String] ?? []
+                                let orderedGroups = savedOrder.filter { liveGroups.contains($0) } + liveGroups.filter { !savedOrder.contains($0) }
+                                for group in orderedGroups where !hiddenGroups.contains(group) {
+                                    menu.addItem(self.agyTitleGroupMenuItem(accountID: aid, group: group,
+                                        selected: titleGroups.contains(group)))
+                                    if group == "Credits" {
+                                        if let remaining = (credits?["remaining"] as? NSNumber)?.doubleValue {
+                                            self.addIndentedItem(to: menu, title: "\(self.compactNumber(remaining)) credits left")
+                                        }
+                                    } else {
+                                        for quota in quotas where (quota["name"] as? String ?? "").components(separatedBy: " · ").first == group {
+                                            self.addQuotaRow(to: menu, quota: quota, provider: provider)
+                                        }
+                                    }
                                 }
-                                self.addQuotaRow(to: menu, quota: quota, provider: provider)
+                            } else {
+                                for quota in quotas {
+                                    self.addQuotaRow(to: menu, quota: quota, provider: provider)
+                                }
+                                if provider.lowercased() == "deepseek" {
+                                    let balances = snapshot?["balances"] as? [[String: Any]] ?? []
+                                    for balance in balances {
+                                        let currency = balance["currency"] as? String ?? "USD"
+                                        if let remaining = (balance["remaining"] as? NSNumber)?.doubleValue {
+                                            self.addIndentedItem(to: menu, title: "\(self.compactNumber(remaining)) \(currency) left")
+                                        } else if let spent = (balance["spent"] as? NSNumber)?.doubleValue {
+                                            self.addIndentedItem(to: menu, title: "\(self.compactNumber(spent)) \(currency) spent")
+                                        }
+                                    }
+                                }
                             }
                             if provider.lowercased() == "codex", resetCount > 0 {
                                 let noun = resetCount == 1 ? "reset" : "resets"
@@ -398,6 +429,26 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleUsageAccountButton(_ sender: MenuToggleButton) {
         toggleUsageAccount(id: sender.menuIdentifier, sender: sender)
+    }
+
+    @objc private func toggleAgyTitleGroupButton(_ sender: MenuToggleButton) {
+        guard let group = sender.agyGroup else { return }
+        let selected = sender.state == .on
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(dashboardPort())/api/usage/accounts/menubar-title-group")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("devboost_session=\(dashboardSessionToken)", forHTTPHeaderField: "Cookie")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "id": sender.menuIdentifier, "group": group, "visible": selected
+        ])
+        URLSession.shared.dataTask(with: request) { [weak self, weak sender] data, response, _ in
+            let ok = (response as? HTTPURLResponse)?.statusCode == 200 &&
+                ((data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["ok"] as? Bool == true)
+            DispatchQueue.main.async {
+                if !ok { sender?.state = selected ? .off : .on }
+                self?.refreshUsage()
+            }
+        }.resume()
     }
 
     private func toggleUsageAccount(id accountID: String, sender: AnyObject) {
@@ -537,6 +588,15 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return menuItem(containing: button)
     }
 
+    private func agyTitleGroupMenuItem(accountID: String, group: String, selected: Bool) -> NSMenuItem {
+        let title = group.replacingOccurrences(of: " Models", with: "")
+        let button = MenuToggleButton(identifier: accountID, title: title, selected: selected)
+        button.agyGroup = group
+        button.target = self
+        button.action = #selector(DevBoostApp.toggleAgyTitleGroupButton(_:))
+        return menuItem(containing: button)
+    }
+
     private func menuItem(containing button: MenuToggleButton) -> NSMenuItem {
         let leftPadding: CGFloat = 12
         let container = NSView(frame: NSRect(
@@ -587,6 +647,39 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let provider = account["provider"] as? String ?? "Provider"
             let label = menuBarProviderLabel(provider)
             let rawQuotas = snapshot["quotas"] as? [[String: Any]] ?? []
+            if provider.lowercased() == "agy" {
+                let selectedGroups = account["menubar_title_groups"] as? [String] ?? []
+                let savedOrder = account["agy_group_order"] as? [String] ?? []
+                let groups = savedOrder.filter { selectedGroups.contains($0) } + selectedGroups.filter { !savedOrder.contains($0) }
+                for group in groups {
+                    let value: String?
+                    if group == "Credits" {
+                        let balances = snapshot["balances"] as? [[String: Any]] ?? []
+                        let credits = balances.first { ($0["currency"] as? String) == "credits" }
+                        value = (credits?["remaining"] as? NSNumber).map { "\(compactNumber($0.doubleValue)) cts" }
+                    } else {
+                        let groupQuotas = rawQuotas.filter {
+                            ($0["name"] as? String ?? "").components(separatedBy: " · ").first == group
+                        }
+                        let preferred = menuBarQuotas(groupQuotas, provider: provider).first
+                        value = preferred.flatMap { quota in
+                            quotaRemainingPercent(quota).map { "\(String(format: "%.0f", min(100, max(0, $0))))%" }
+                                ?? (quota["remaining"] as? NSNumber).map { "\(compactNumber($0.doubleValue)) left" }
+                        }
+                    }
+                    if let value = value {
+                        let title: String?
+                        switch group {
+                        case "Gemini Models": title = "Agy"
+                        case "Claude and GPT models": title = "Oth"
+                        case "Credits": title = nil
+                        default: title = "\(label) \(group.replacingOccurrences(of: " Models", with: ""))"
+                        }
+                        summaries.append(title.map { "\($0) \(value)" } ?? value)
+                    }
+                }
+                continue
+            }
             let quotas = menuBarQuotas(rawQuotas, provider: provider)
             var value: String?
             // A failed Codex upstream query is still useful when local
@@ -626,27 +719,15 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
             }
-            if value == nil, provider.lowercased() == "agy", snapshotHasData(snapshot) {
-                value = "-"
-            }
             if let value = value { summaries.append("\(label) \(value)") }
         }
         return summaries.isEmpty ? "DevBoost" : summaries.joined(separator: " · ")
     }
 
     private func menuBarQuotas(_ quotas: [[String: Any]], provider: String) -> [[String: Any]] {
-        let filtered = provider.lowercased() == "agy"
-            ? quotas.filter { isPrimaryAgyQuota($0) }
-            : quotas
-        let fiveHour = filtered.filter { isFiveHourQuota($0) }
-        let other = filtered.filter { !isFiveHourQuota($0) }
+        let fiveHour = quotas.filter { isFiveHourQuota($0) }
+        let other = quotas.filter { !isFiveHourQuota($0) }
         return fiveHour + other
-    }
-
-    private func isPrimaryAgyQuota(_ quota: [String: Any]) -> Bool {
-        let name = (quota["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let separator = name.range(of: " · ") else { return true }
-        return name[..<separator.lowerBound].lowercased().contains("gemini")
     }
 
     private func isFiveHourQuota(_ quota: [String: Any]) -> Bool {
