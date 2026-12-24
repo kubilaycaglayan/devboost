@@ -22,6 +22,7 @@ class _ConfigSnapshot(dict):
         super().__init__(data)
         self.provenance = diagnostics.provenance()
         self.forward_baseline = copy.deepcopy(self.get("forward_configs", []))
+        self.usage_accounts_baseline = copy.deepcopy(self.get("usage_accounts", []))
         self.label_baseline = {key: copy.deepcopy(self.get(key, {}))
                                for key in ("labels", "server_labels")}
         self.connection_baseline = {key: copy.deepcopy(self.get(key)) for key in _CONNECTION_KEYS}
@@ -104,6 +105,45 @@ def _merge_forward_configs(baseline, proposed, latest):
     for key, row in wanted.items():
         if key in changed and key not in before and key not in after and key not in emitted:
             merged.append(copy.deepcopy(row))
+    return merged
+
+
+def _merge_usage_accounts(baseline, proposed, latest):
+    """Keep newer account settings when an older config snapshot is saved."""
+    baseline = baseline if isinstance(baseline, list) else []
+    proposed = proposed if isinstance(proposed, list) else []
+    latest = latest if isinstance(latest, list) else []
+    if baseline == proposed:
+        return copy.deepcopy(latest)
+    before = {row["id"]: row for row in baseline if isinstance(row, dict) and row.get("id")}
+    wanted = {row["id"]: row for row in proposed if isinstance(row, dict) and row.get("id")}
+    current = {row["id"]: row for row in latest if isinstance(row, dict) and row.get("id")}
+    before_ids = list(before)
+    wanted_ids = list(wanted)
+    current_ids = list(current)
+    reordered = ([aid for aid in before_ids if aid in wanted] !=
+                 [aid for aid in wanted_ids if aid in before])
+    ids = (wanted_ids + [aid for aid in current_ids if aid not in wanted] if reordered
+           else current_ids + [aid for aid in wanted_ids if aid not in current])
+    merged = []
+    for aid in ids:
+        if aid in before and (aid not in wanted or aid not in current):
+            continue
+        if aid not in wanted:
+            merged.append(copy.deepcopy(current[aid]))
+            continue
+        if aid not in before:
+            merged.append(copy.deepcopy(wanted[aid]))
+            continue
+        row = copy.deepcopy(current[aid])
+        for key in before[aid].keys() | wanted[aid].keys():
+            if before[aid].get(key) == wanted[aid].get(key):
+                continue
+            if key in wanted[aid]:
+                row[key] = copy.deepcopy(wanted[aid][key])
+            else:
+                row.pop(key, None)
+        merged.append(row)
     return merged
 
 
@@ -317,6 +357,11 @@ def save_config(runtime, cfg):
                     cfg.get("forward_configs", []),
                     latest.get("forward_configs", []),
                 )
+                cfg["usage_accounts"] = _merge_usage_accounts(
+                    cfg.usage_accounts_baseline,
+                    cfg.get("usage_accounts", []),
+                    latest.get("usage_accounts", []),
+                )
                 diagnostics.event(runtime, "config_merge", proposed=proposed,
                                   latest=diagnostics.state(latest), merged=diagnostics.state(cfg),
                                   latest_revision=diagnostics.fingerprint(latest))
@@ -327,6 +372,7 @@ def save_config(runtime, cfg):
         if isinstance(cfg, _ConfigSnapshot):
             cfg.provenance = diagnostics.provenance()
             cfg.forward_baseline = copy.deepcopy(cfg.get("forward_configs", []))
+            cfg.usage_accounts_baseline = copy.deepcopy(cfg.get("usage_accounts", []))
             cfg.label_baseline = {key: copy.deepcopy(cfg.get(key, {}))
                                   for key in ("labels", "server_labels")}
             cfg.connection_baseline = {

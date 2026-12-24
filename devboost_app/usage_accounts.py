@@ -21,15 +21,32 @@ class _RuntimeGlobals(dict):
             raise KeyError(key) from exc
 
 
-_FUNCTIONS = ["get_usage_accounts","refresh_usage_account","get_usage_status","save_usage_account","set_agy_menubar_group_visibility","remove_usage_account","reorder_usage_accounts"]
+_FUNCTIONS = ["get_usage_accounts","refresh_usage_account","get_usage_status","save_usage_account","set_usage_menubar_dropdown_visibility","set_agy_menubar_group_visibility","set_agy_menubar_title_group_visibility","set_agy_group_order","remove_usage_account","reorder_usage_accounts"]
+
+
+# Providers whose quota rows are split into independently toggled groups
+# (dropdown visibility, menubar-title selection, and drag order).
+GROUPED_USAGE_PROVIDERS = ("agy", "grok")
+# Grok has a single primary window, so a new account shows it in the menubar
+# title like other providers. Agy accounts keep starting with no selection.
+_DEFAULT_TITLE_GROUPS = {"grok": ["Weekly"]}
+
+
+def _menubar_title_groups(account):
+    if "menubar_title_groups" not in account:
+        return list(_DEFAULT_TITLE_GROUPS.get(account.get("provider"), []))
+    return list(account.get("menubar_title_groups") or [])
 
 
 def get_usage_accounts(cfg=None):
     cfg = cfg if cfg is not None else load_config()
     return [{"id": a.get("id"), "provider": a.get("provider"), "name": a.get("name"),
              "enabled": bool(a.get("enabled", True)),
-             "hidden_menubar_groups": list(a.get("hidden_menubar_groups") or []) if a.get("provider") == "agy" else [],
-             "has_command": bool(a.get("usage_command") or a.get("command") or _provider_default_command(a.get("provider")) or a.get("provider") in ("codex", "claude")),
+             "show_in_menubar_dropdown": a.get("show_in_menubar_dropdown", True) is not False,
+             "hidden_menubar_groups": list(a.get("hidden_menubar_groups") or []) if a.get("provider") in GROUPED_USAGE_PROVIDERS else [],
+             "menubar_title_groups": _menubar_title_groups(a) if a.get("provider") in GROUPED_USAGE_PROVIDERS else [],
+             "agy_group_order": list(a.get("agy_group_order") or []) if a.get("provider") in GROUPED_USAGE_PROVIDERS else [],
+             "has_command": bool(a.get("usage_command") or a.get("command") or _provider_default_command(a.get("provider")) or a.get("provider") in ("codex", "claude", "grok")),
              "has_balance_url": bool(a.get("balance_url") or a.get("usage_url")),
              # These are configuration metadata, not credentials, and are
              # returned so an existing account can be edited in the dashboard.
@@ -92,6 +109,8 @@ def _refresh_usage_account(account, server=None):
             payload = _read_usage_command(account, server=server)
         elif account.get("provider") == "agy":
             payload = _read_agy_usage(account, server=server)
+        elif account.get("provider") == "grok":
+            payload = _read_grok_usage(account, server=server)
         elif _provider_default_command(account.get("provider")):
             payload = _read_usage_command(account, server=server)
         elif account.get("provider") == "claude":
@@ -113,7 +132,12 @@ def _refresh_usage_account(account, server=None):
                 payload = _read_local_transcript_usage(account)
         else:
             payload = _read_usage_command(account, server=server)
-        result = {"ok": True, **_normalize_usage_payload(payload)}
+        if account.get("provider") == "grok" and payload.get("source") == "Grok live usage":
+            # Already normalized; keep window_minutes and the PAYG mode that
+            # the generic normalizer would drop.
+            result = {"ok": True, **payload}
+        else:
+            result = {"ok": True, **_normalize_usage_payload(payload)}
         if account.get("provider") == "codex":
             for key in ("stale", "message", "observed_at", "plan_type", "credits_unlimited", "available_resets", "local_usage"):
                 if key in payload:
@@ -162,7 +186,7 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
     def snapshot_key(account):
         return account.get("id") if not server else f"{server_id}:{account.get('id')}"
     def live_quota_due(account):
-        if account.get("provider") not in ("codex", "agy", "claude", "deepseek"):
+        if account.get("provider") not in ("codex", "agy", "claude", "deepseek", "grok"):
             return False
         try:
             checked = datetime.datetime.fromisoformat(snapshots.get(snapshot_key(account), {}).get("updated_at", ""))
@@ -186,6 +210,13 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
                         result.update({field: previous[field] for field in ("quotas", "balances", "source") if field in previous})
                         result["stale"] = True
                         result["message"] = result.get("message", "Live query failed.") + " Showing last successful Agy values."
+                    if previous.get("last_valid_query_at"):
+                        result["last_valid_query_at"] = previous["last_valid_query_at"]
+                if account.get("provider") == "grok" and (not result.get("ok") or result.get("stale")):
+                    if previous.get("source") == "Grok live usage":
+                        result.update({field: previous[field] for field in ("quotas", "balances", "source", "plan_type") if field in previous})
+                        result["stale"] = True
+                        result["message"] = result.get("message", "Live query failed.") + " Showing last successful Grok values."
                     if previous.get("last_valid_query_at"):
                         result["last_valid_query_at"] = previous["last_valid_query_at"]
                 if account.get("provider") == "claude" and (not result.get("ok") or result.get("stale")):
@@ -220,7 +251,7 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
 def save_usage_account(data):
     provider, name = str(data.get("provider") or "").strip().lower(), str(data.get("name") or "").strip()
     if provider not in USAGE_PROVIDERS and provider not in ("deepseek", "custom"):
-        raise ValueError("provider must be codex, agy, claude, deepseek, opencode, or custom")
+        raise ValueError("provider must be codex, agy, claude, grok, deepseek, opencode, or custom")
     if not name:
         raise ValueError("account name is required")
     cfg, accounts = load_config(), None
@@ -262,20 +293,60 @@ def set_agy_menubar_group_visibility(account_id, group, visible):
     if not isinstance(group, str) or not group.strip() or len(group) > 120 or " · " in group:
         raise ValueError("invalid Agy group name")
     group = group.strip()
-    if "gemini" in group.lower():
-        raise ValueError("the primary Gemini group is always shown")
     if not isinstance(visible, bool):
         raise ValueError("visible must be a boolean")
     cfg = load_config()
     account = next((a for a in cfg.get("usage_accounts", []) if a.get("id") == account_id), None)
-    if not account or account.get("provider") != "agy":
-        raise ValueError("Agy account not found")
+    if not account or account.get("provider") not in GROUPED_USAGE_PROVIDERS:
+        raise ValueError("Agy or Grok account not found")
     hidden = set(account.get("hidden_menubar_groups") or [])
     if visible:
         hidden.discard(group)
     else:
         hidden.add(group)
     account["hidden_menubar_groups"] = sorted(hidden)
+    save_config(cfg)
+    return next(a for a in get_usage_accounts(cfg) if a["id"] == account_id)
+
+def set_usage_menubar_dropdown_visibility(account_id, visible):
+    if not isinstance(visible, bool):
+        raise ValueError("visible must be a boolean")
+    cfg = load_config()
+    account = next((a for a in cfg.get("usage_accounts", []) if a.get("id") == account_id), None)
+    if not account:
+        raise ValueError("usage account not found")
+    account["show_in_menubar_dropdown"] = visible
+    save_config(cfg)
+    return next(a for a in get_usage_accounts(cfg) if a["id"] == account_id)
+
+def set_agy_group_order(account_id, order):
+    if (not isinstance(order, list) or len(order) > 30 or
+            any(not isinstance(group, str) or not group.strip() or len(group) > 120 or " · " in group for group in order) or
+            len(set(order)) != len(order)):
+        raise ValueError("invalid group order")
+    cfg = load_config()
+    account = next((a for a in cfg.get("usage_accounts", []) if a.get("id") == account_id), None)
+    if not account or account.get("provider") not in GROUPED_USAGE_PROVIDERS:
+        raise ValueError("Agy or Grok account not found")
+    account["agy_group_order"] = order
+    save_config(cfg)
+    return next(a for a in get_usage_accounts(cfg) if a["id"] == account_id)
+
+def set_agy_menubar_title_group_visibility(account_id, group, visible):
+    if not isinstance(group, str) or not group.strip() or len(group) > 120 or " · " in group:
+        raise ValueError("invalid Agy group name")
+    if not isinstance(visible, bool):
+        raise ValueError("visible must be a boolean")
+    cfg = load_config()
+    account = next((a for a in cfg.get("usage_accounts", []) if a.get("id") == account_id), None)
+    if not account or account.get("provider") not in GROUPED_USAGE_PROVIDERS:
+        raise ValueError("Agy or Grok account not found")
+    selected = _menubar_title_groups(account)
+    if visible and group not in selected:
+        selected.append(group)
+    elif not visible and group in selected:
+        selected.remove(group)
+    account["menubar_title_groups"] = selected
     save_config(cfg)
     return next(a for a in get_usage_accounts(cfg) if a["id"] == account_id)
 

@@ -111,6 +111,68 @@ async function main() {
   assert.ok(mobile.tableScrollWidth <= mobile.tableWidth + 1, "Mobile quotas must not overflow horizontally");
   assert.ok(mobile.actionsLeft >= mobile.cardLeft && mobile.actionsRight <= mobile.cardRight,
     "Mobile quota actions must remain inside the card");
+
+  const agy = await evaluate(`(() => {
+    renderUsage({accounts: [{id: "agy-visual", provider: "agy", name: "Visual Agy",
+      agy_group_order: ["Credits", "Claude and GPT models", "Gemini Models"],
+      hidden_menubar_groups: []}], snapshots: {"agy-visual": {ok: true, quotas: [
+      {name: "Gemini Models · Weekly", remaining: 40, limit: 100, unit: "%"},
+      {name: "Claude and GPT models · Weekly", remaining: 60, limit: 100, unit: "%"}
+    ], balances: [{name: "Credits", remaining: 500, currency: "credits"}]}}});
+    const groups = [...document.querySelectorAll('#usage-body .agy-usage-group')];
+    const table = document.querySelector('#page-usage table');
+    return {order: groups.map(group => group.dataset.agyGroup),
+      checkboxes: groups.map(group => group.querySelector('input[type="checkbox"]').checked),
+      handles: groups.map(group => !!group.querySelector('[draggable="true"]')),
+      tableScrollWidth: table.scrollWidth, tableWidth: table.getBoundingClientRect().width};
+  })()`);
+  assert.deepEqual(agy.order, ["Credits", "Claude and GPT models", "Gemini Models"]);
+  assert.deepEqual(agy.checkboxes, [true, true, true]);
+  assert.deepEqual(agy.handles, [true, true, true]);
+  assert.ok(agy.tableScrollWidth <= agy.tableWidth + 1, "Agy groups must not overflow the mobile table");
+
+  const grok = await evaluate(`(() => {
+    renderUsage({accounts: [{id: "grok-visual", provider: "grok", name: "Visual Grok",
+      agy_group_order: [], hidden_menubar_groups: ["PAYG"], menubar_title_groups: ["Weekly"]}],
+      snapshots: {"grok-visual": {ok: true, source: "Grok live usage", plan_type: "Premium", quotas: [
+        {name: "Weekly · Current week", used: 9.4, remaining: 90.6, limit: 100, unit: "%", window_minutes: 10080}
+      ], balances: [{name: "PAYG", spent: 0, currency: "USD", mode: "unlimited"}]}}});
+    const row = document.querySelector('#usage-body tr[data-usage-id="grok-visual"]');
+    const groups = [...row.querySelectorAll('.agy-usage-group')];
+    return {order: groups.map(group => group.dataset.agyGroup),
+      checkboxes: groups.map(group => group.querySelector('input[type="checkbox"]').checked),
+      handles: groups.map(group => !!group.querySelector('[draggable="true"]')),
+      meter: row.querySelector('.usage-meter-label')?.textContent,
+      payg: groups[1]?.textContent || "",
+      accountToggle: !!row.querySelector(':scope > td > label.usage-menubar-group-toggle'),
+      source: row.querySelector('.usage-source')?.textContent};
+  })()`);
+  assert.deepEqual(grok.order, ["Weekly", "PAYG"]);
+  assert.deepEqual(grok.checkboxes, [true, false]);
+  assert.deepEqual(grok.handles, [true, true]);
+  assert.equal(grok.meter, "91% left");
+  assert.ok(grok.payg.includes("Unlimited · $0.00 spent"), grok.payg);
+  assert.equal(grok.accountToggle, false, "Grok uses per-group toggles like Agy");
+  assert.equal(grok.source, "Grok live usage · Premium");
+
+  const providerToggles = await evaluate(`(() => {
+    renderUsage({accounts: [
+      {id: "codex-visual", provider: "codex", name: "Codex", show_in_menubar_dropdown: false},
+      {id: "claude-visual", provider: "claude", name: "Claude", show_in_menubar_dropdown: true}
+    ], snapshots: {
+      "codex-visual": {ok: true, quotas: [{name: "5h", remaining: 40, limit: 100, unit: "%"}]},
+      "claude-visual": {ok: true, quotas: [{name: "5h", remaining: 60, limit: 100, unit: "%"}]}
+    }});
+    return [...document.querySelectorAll('#usage-body tr[data-usage-id]')].map(row => {
+      const input = row.querySelector('.usage-menubar-group-toggle input[type="checkbox"]');
+      return {account: row.dataset.usageId, count: row.querySelectorAll('.usage-menubar-group-toggle input').length,
+        checked: input && input.checked};
+    });
+  })()`);
+  assert.deepEqual(providerToggles, [
+    {account: "codex-visual", count: 1, checked: false},
+    {account: "claude-visual", count: 1, checked: true}
+  ]);
 }
 main().catch(error => { console.error(error.stack || error); process.exitCode = 1; })
   .finally(() => chrome.kill());

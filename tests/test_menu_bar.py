@@ -158,9 +158,9 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn("private func isFiveHourQuota(_ quota: [String: Any]) -> Bool", self.swift)
         self.assertIn('let selectedGroups = account["menubar_title_groups"] as? [String] ?? []', self.swift)
         self.assertIn('let groups = savedOrder.filter { selectedGroups.contains($0) }', self.swift)
-        self.assertIn('case "Gemini Models": title = "Agy"', self.swift)
-        self.assertIn('case "Claude and GPT models": title = "Oth"', self.swift)
-        self.assertIn('case "Credits": title = nil', self.swift)
+        self.assertIn('case ("agy", "Gemini Models"): title = "Agy"', self.swift)
+        self.assertIn('case ("agy", "Claude and GPT models"): title = "Oth"', self.swift)
+        self.assertIn('case ("agy", "Credits"): title = nil', self.swift)
         self.assertIn('"\\(compactNumber($0.doubleValue)) cts"', self.swift)
         self.assertIn('summaries.append(title.map { "\\($0) \\(value)" } ?? value)', self.swift)
         self.assertIn('["5h", "5-hour", "five_hour", "five hour"].contains(window)', self.swift)
@@ -175,6 +175,16 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn('URLQueryItem(name: "cached_only", value: "1")', self.swift)
         self.assertIn('if cachedOnly && visibility == self.lastUsageGroupVisibility && !self.usageMenuNeedsRebuild { return }', self.swift)
         self.assertIn('requestUsage(sourceID: selectedUsageSourceID ?? "local", force: false, cachedOnly: true)', self.swift)
+
+    def test_grok_uses_independent_weekly_and_payg_groups(self):
+        self.assertIn('case "grok": return "Grk"', self.swift)
+        self.assertIn('["agy", "grok"].contains(provider.lowercased())', self.swift)
+        self.assertIn('if self.isGroupedProvider(provider) {', self.swift)
+        self.assertIn('if isGroupedProvider(provider) {', self.swift)
+        self.assertIn('if payg != nil { liveGroups.append("PAYG") }', self.swift)
+        self.assertIn('self.addIndentedItem(to: menu, title: self.grokPaygMenuText(payg))', self.swift)
+        self.assertIn('case ("grok", "Weekly"): title = label', self.swift)
+        self.assertIn('value = (payg?["spent"] as? NSNumber).map { String(format: "$%.2f", $0.doubleValue) }', self.swift)
 
 
 if __name__ == "__main__":

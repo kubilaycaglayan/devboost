@@ -360,8 +360,10 @@ process.stdout.write(JSON.stringify([
                 "Origin": f"http://localhost:{self.port}",
             },
         )
-        with urllib.request.urlopen(request) as response:
-            self.assertEqual(response.status, 200)
+        with patch("dashboard.http.DashboardHandler._server_is_connected", return_value=True), \
+             patch("dashboard.http.clean_orphaned_tunnels", return_value=[]):
+            with urllib.request.urlopen(request) as response:
+                self.assertEqual(response.status, 200)
 
     def test_production_session_cookie_authorizes_api(self):
         token = "test-session-token"
@@ -457,8 +459,9 @@ process.stdout.write(JSON.stringify([
             self.assertIn("services", data)
             self.assertIsInstance(data["services"], list)
 
+    @patch("dashboard.http.DashboardHandler._server_is_connected", return_value=True)
     @patch.object(devboost.DOCKER_MONITOR, "get")
-    def test_api_docker(self, mock_docker):
+    def test_api_docker(self, mock_docker, _connected):
         mock_docker.return_value = {
             "ok": True,
             "available": True,
@@ -474,7 +477,9 @@ process.stdout.write(JSON.stringify([
             self.assertTrue(data["available"])
             self.assertEqual(data["containers"][0]["name"], "web")
 
-    def test_api_clean(self):
+    @patch("dashboard.http.DashboardHandler._server_is_connected", return_value=True)
+    @patch("dashboard.http.clean_orphaned_tunnels", return_value=[])
+    def test_api_clean(self, _clean, _connected):
         req = urllib.request.Request(f"{self.base_url}/api/clean", data=b"{}", headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req) as resp:
             self.assertEqual(resp.status, 200)
@@ -614,6 +619,13 @@ process.stdout.write(JSON.stringify([
         self.assertTrue(data["ok"])
         reorder.assert_called_once_with(["two", "one"])
 
+    @patch("dashboard.http.set_usage_menubar_dropdown_visibility", return_value={"id": "codex-work", "show_in_menubar_dropdown": False})
+    def test_api_usage_dropdown_visibility_delegates(self, set_visibility):
+        _, data = self._post_json("/api/usage/accounts/menubar-dropdown", {"id": "codex-work", "visible": False})
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["account"]["show_in_menubar_dropdown"])
+        set_visibility.assert_called_once_with("codex-work", False)
+
     @patch("dashboard.http.save_usage_account", side_effect=ValueError("usage account not found"))
     def test_api_usage_edit_with_stale_id_returns_error(self, save):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -651,8 +663,9 @@ process.stdout.write(JSON.stringify([
             self.assertEqual(response.status, 200)
         get_usage.assert_called_once_with(refresh=False, account_id=None, cached_only=True)
 
+    @patch("dashboard.http.DashboardHandler._server_is_connected", return_value=True)
     @patch("dashboard.http.get_usage_status", return_value={"accounts": [], "snapshots": {}, "server_id": "box"})
-    def test_api_usage_get_targets_selected_server(self, get_usage):
+    def test_api_usage_get_targets_selected_server(self, get_usage, _connected):
         with urllib.request.urlopen(self.base_url + "/api/usage?server=box&refresh=1") as response:
             self.assertEqual(response.status, 200)
         get_usage.assert_called_once_with(refresh=True, account_id=None, server_ref="box")
@@ -693,8 +706,9 @@ process.stdout.write(JSON.stringify([
         self.assertEqual(data["last_connected_server_id"], "box")
         save.assert_called_once_with({"active_server_id": "box", "last_connected_server_id": "box"})
 
+    @patch("dashboard.http.DashboardHandler._server_is_connected", return_value=True)
     @patch("dashboard.http.get_docker_logs", return_value={"ok": True, "logs": "hello"})
-    def test_api_docker_logs_delegates_container_and_tail(self, get_logs):
+    def test_api_docker_logs_delegates_container_and_tail(self, get_logs, _connected):
         with urllib.request.urlopen(self.base_url + "/api/docker/logs?server=box&container=web&tail=25") as response:
             data = json.loads(response.read().decode("utf-8"))
         self.assertEqual(data["logs"], "hello")

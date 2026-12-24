@@ -176,16 +176,18 @@ def read_agy_usage(runtime, account, server=None):
         argv = provider_default_command("agy") or []
         if not argv:
             raise ValueError("Agy CLI not found. Install Agy and sign in, or configure a JSON usage command.")
-    if server:
+    def run_agy(command):
+        if not server:
+            return subprocess.run(command, capture_output=True, text=True,
+                                  timeout=runtime.USAGE_TIMEOUT, check=False)
         # SSH's non-interactive PATH commonly omits ~/.local/bin, where Agy's
         # installer places its launcher.  A shell also keeps this one command
         # intact instead of accidentally making `env` execute its first word.
-        remote_script = 'export PATH="$HOME/.local/bin:$PATH"; exec ' + shlex.join(argv)
-        result = run_ssh_command(server["ssh_host"], shlex.join(["sh", "-lc", remote_script]),
-                                 timeout=runtime.USAGE_TIMEOUT, connect_timeout=5)
-    else:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=runtime.USAGE_TIMEOUT,
-                                check=False)
+        remote_script = 'export PATH="$HOME/.local/bin:$PATH"; exec ' + shlex.join(command)
+        return run_ssh_command(server["ssh_host"], shlex.join(["sh", "-lc", remote_script]),
+                               timeout=runtime.USAGE_TIMEOUT, connect_timeout=5)
+
+    result = run_agy(argv)
     if result.returncode:
         raise ValueError("Agy live quota query failed. Check that Agy is installed and signed in.")
     try:
@@ -193,7 +195,105 @@ def read_agy_usage(runtime, account, server=None):
     except (TypeError, ValueError):
         raise ValueError("Agy live quota query returned invalid JSON.") from None
     from .usage import normalize_usage_payload
-    return normalize_usage_payload(payload)
+    usage = normalize_usage_payload(payload)
+    if argv[0] != "agy":
+        return usage
+    # Credits are a separate read-only Agy command. Keep subscription quotas
+    # available when the account does not offer credits or the query fails.
+    try:
+        credit_result = run_agy(["agy", "--print", "/credits", "--output-format", "json",
+                                 "--print-timeout", f"{timeout}s"])
+        if credit_result.returncode == 0:
+            credit_payload = json.loads(credit_result.stdout)
+            command = credit_payload.get("command") if isinstance(credit_payload, dict) else None
+            data = command.get("data") if isinstance(command, dict) and command.get("name") == "credits" else None
+            balance = safe_number(data.get("remaining_credits")) if isinstance(data, dict) else None
+            if balance is not None:
+                usage["balances"] = [{"name": "Credits", "remaining": balance, "currency": "credits"}]
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
+        pass
+    return usage
+
+
+GROK_SOURCE = "Grok live usage"
+GROK_WEEKLY_GROUP = "Weekly"
+GROK_PAYG_GROUP = "PAYG"
+# Grok's installer links its launcher into ~/.local/bin (and keeps the real
+# binary in ~/.grok/bin); neither is on a non-interactive SSH PATH.
+_GROK_PATHS = ("~/.local/bin/grok", "~/.grok/bin/grok")
+
+
+def _grok_local_executable():
+    found = shutil.which("grok")
+    if found:
+        return found
+    for candidate in _GROK_PATHS:
+        path = os.path.expanduser(candidate)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def normalize_grok_usage(payload):
+    """Map `grok usage --json` to a weekly quota group and a PAYG group."""
+    if not isinstance(payload, dict):
+        raise ValueError("Grok usage query returned invalid data.")
+    if payload.get("status") not in (None, "ok"):
+        raise ValueError(f"Grok usage unavailable (status: {str(payload.get('status'))[:60]}).")
+    used = safe_number(payload.get("usedPercent"))
+    if used is None or not 0 <= used <= 100:
+        raise ValueError("Grok returned no plan usage limit for this account.")
+    period = str(payload.get("period") or "weekly").lower()
+    window_minutes = {"weekly": 7 * 24 * 60, "daily": 24 * 60, "monthly": None}.get(period)
+    group = GROK_WEEKLY_GROUP if period == "weekly" else period.capitalize()
+    label = "Current week" if period == "weekly" else f"Current {period} window"
+    quota = {"name": f"{group} · {label}", "used": used, "limit": 100,
+             "remaining": max(0.0, 100 - used), "unit": "%",
+             "reset_at": payload.get("resetsAt") or payload.get("resets_at")}
+    if window_minutes:
+        quota["window_minutes"] = window_minutes
+    result = {"source": GROK_SOURCE, "stale": False, "quotas": [quota], "balances": [],
+              "plan_type": payload.get("plan")}
+    payg = payload.get("payAsYouGo")
+    if isinstance(payg, dict):
+        cents = safe_number(payg.get("usedCents"))
+        limit_cents = safe_number(payg.get("limitCents"))
+        balance = {"name": GROK_PAYG_GROUP, "currency": "USD",
+                   "spent": round(cents / 100, 2) if cents is not None else None,
+                   "mode": str(payg.get("mode") or "")}
+        if limit_cents is not None:
+            balance["limit"] = round(limit_cents / 100, 2)
+            if cents is not None:
+                balance["remaining"] = round(max(0.0, limit_cents - cents) / 100, 2)
+        result["balances"] = [balance]
+    if payload.get("partialFailure"):
+        result["message"] = "Grok reported a partial failure; some usage details may be missing."
+    return result
+
+
+def read_grok_usage(runtime, account, server=None):
+    """Run Grok's read-only `grok usage --json` on the selected host."""
+    argv = ["grok", "usage", "--json"]
+    if server:
+        remote_script = ('export PATH="$HOME/.local/bin:$HOME/.grok/bin:$PATH"; '
+                         'command -v grok >/dev/null 2>&1 || exit 127; exec ' + shlex.join(argv))
+        result = run_ssh_command(server["ssh_host"], shlex.join(["sh", "-lc", remote_script]),
+                                 timeout=runtime.USAGE_TIMEOUT, connect_timeout=5)
+    else:
+        executable = _grok_local_executable()
+        if not executable:
+            raise ValueError("Grok CLI not found. Install Grok and sign in.")
+        result = subprocess.run([executable] + argv[1:], capture_output=True, text=True,
+                                timeout=runtime.USAGE_TIMEOUT, check=False)
+    if result.returncode == 127:
+        raise ValueError("Grok CLI not found on this host. Install Grok and sign in.")
+    if result.returncode:
+        raise ValueError("Grok usage query failed. Check that Grok is installed and signed in.")
+    try:
+        payload = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        raise ValueError("Grok usage query returned invalid JSON.") from None
+    return normalize_grok_usage(payload)
 
 
 def read_claude_usage(runtime, account, server=None):

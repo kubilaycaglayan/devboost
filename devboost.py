@@ -734,7 +734,7 @@ def kill_listening_process(pid):
 # AI PROVIDER USAGE MONITORING
 # -----------------------------
 
-USAGE_PROVIDERS = ("codex", "agy", "claude", "opencode")
+USAGE_PROVIDERS = ("codex", "agy", "claude", "grok", "opencode")
 USAGE_TIMEOUT = 20
 
 
@@ -764,6 +764,10 @@ def _read_codex_upstream(account, server=None):
 
 def _read_agy_usage(account, server=None):
     return usage_service.read_agy_usage(sys.modules[__name__], account, server=server)
+
+
+def _read_grok_usage(account, server=None):
+    return usage_service.read_grok_usage(sys.modules[__name__], account, server=server)
 
 
 def _read_claude_usage(account, server=None):
@@ -820,6 +824,18 @@ def save_usage_account(*args, **kwargs):
 
 def set_agy_menubar_group_visibility(*args, **kwargs):
     return usage_accounts.invoke("set_agy_menubar_group_visibility", sys.modules[__name__], *args, **kwargs)
+
+
+def set_usage_menubar_dropdown_visibility(*args, **kwargs):
+    return usage_accounts.invoke("set_usage_menubar_dropdown_visibility", sys.modules[__name__], *args, **kwargs)
+
+
+def set_agy_group_order(*args, **kwargs):
+    return usage_accounts.invoke("set_agy_group_order", sys.modules[__name__], *args, **kwargs)
+
+
+def set_agy_menubar_title_group_visibility(*args, **kwargs):
+    return usage_accounts.invoke("set_agy_menubar_title_group_visibility", sys.modules[__name__], *args, **kwargs)
 
 
 def remove_usage_account(*args, **kwargs):

@@ -265,10 +265,84 @@ class TestUsageMonitoring(unittest.TestCase):
         self.assertIn(first["id"], devboost.load_config()["usage_snapshots"])
         updated = devboost.set_agy_menubar_group_visibility(first["id"], "Claude and GPT models", True)
         self.assertEqual(updated["hidden_menubar_groups"], [])
-        with self.assertRaises(ValueError):
-            devboost.set_agy_menubar_group_visibility(first["id"], "Gemini Models", False)
+        updated = devboost.set_agy_menubar_group_visibility(first["id"], "Gemini Models", False)
+        self.assertEqual(updated["hidden_menubar_groups"], ["Gemini Models"])
+        updated = devboost.set_agy_menubar_group_visibility(first["id"], "Credits", False)
+        self.assertEqual(updated["hidden_menubar_groups"], ["Credits", "Gemini Models"])
         with self.assertRaises(ValueError):
             devboost.set_agy_menubar_group_visibility(second["id"], "Claude and GPT models", "false")
+
+    def test_provider_dropdown_visibility_persists_without_clearing_usage(self):
+        first = devboost.save_usage_account({"provider": "codex", "name": "work"})
+        second = devboost.save_usage_account({"provider": "claude", "name": "personal"})
+        cfg = devboost.load_config()
+        cfg.setdefault("usage_snapshots", {})[first["id"]] = {"quotas": [{"remaining": 50}]}
+        devboost.save_config(cfg)
+        self.assertTrue(first["show_in_menubar_dropdown"])
+        updated = devboost.set_usage_menubar_dropdown_visibility(first["id"], False)
+        self.assertFalse(updated["show_in_menubar_dropdown"])
+        accounts = devboost.get_usage_accounts()
+        self.assertFalse(accounts[0]["show_in_menubar_dropdown"])
+        self.assertTrue(accounts[1]["show_in_menubar_dropdown"])
+        self.assertIn(first["id"], devboost.load_config()["usage_snapshots"])
+        devboost.set_usage_menubar_dropdown_visibility(first["id"], True)
+        self.assertTrue(devboost.get_usage_accounts()[0]["show_in_menubar_dropdown"])
+        with self.assertRaises(ValueError):
+            devboost.set_usage_menubar_dropdown_visibility(second["id"], "false")
+
+    def test_agy_group_order_is_saved_per_account(self):
+        first = devboost.save_usage_account({"provider": "agy", "name": "work"})
+        second = devboost.save_usage_account({"provider": "agy", "name": "personal"})
+        order = ["Credits", "Claude and GPT models", "Gemini Models"]
+        updated = devboost.set_agy_group_order(first["id"], order)
+        self.assertEqual(updated["agy_group_order"], order)
+        self.assertEqual(devboost.get_usage_accounts()[1]["agy_group_order"], [])
+        with self.assertRaises(ValueError):
+            devboost.set_agy_group_order(second["id"], ["Credits", "Credits"])
+
+    def test_agy_title_groups_start_empty_and_toggle_independently(self):
+        account = devboost.save_usage_account({"provider": "agy", "name": "work"})
+        self.assertEqual(account["menubar_title_groups"], [])
+        selected = devboost.set_agy_menubar_title_group_visibility(account["id"], "Credits", True)
+        self.assertEqual(selected["menubar_title_groups"], ["Credits"])
+        self.assertEqual(selected["hidden_menubar_groups"], [])
+        selected = devboost.set_agy_menubar_title_group_visibility(account["id"], "Credits", False)
+        self.assertEqual(selected["menubar_title_groups"], [])
+        with self.assertRaises(ValueError):
+            devboost.set_agy_menubar_title_group_visibility(account["id"], "Credits", "true")
+
+    def test_agy_settings_survive_unrelated_stale_config_save(self):
+        first = devboost.save_usage_account({"provider": "agy", "name": "work"})
+        second = devboost.save_usage_account({"provider": "agy", "name": "personal"})
+        stale = devboost.load_config()
+        devboost.set_agy_group_order(first["id"], ["Credits", "Gemini Models"])
+        devboost.set_agy_menubar_group_visibility(first["id"], "Gemini Models", False)
+        devboost.set_agy_menubar_title_group_visibility(first["id"], "Credits", True)
+        devboost.reorder_usage_accounts([second["id"], first["id"]])
+        stale["menubar_enabled"] = False
+        devboost.save_config(stale)
+
+        accounts = devboost.get_usage_accounts()
+        self.assertEqual([account["id"] for account in accounts], [second["id"], first["id"]])
+        self.assertEqual(accounts[1]["agy_group_order"], ["Credits", "Gemini Models"])
+        self.assertEqual(accounts[1]["hidden_menubar_groups"], ["Gemini Models"])
+        self.assertEqual(accounts[1]["menubar_title_groups"], ["Credits"])
+        self.assertFalse(devboost.load_config()["menubar_enabled"])
+
+    def test_concurrent_agy_switch_edits_merge_per_setting(self):
+        account = devboost.save_usage_account({"provider": "agy", "name": "work"})
+        first = devboost.load_config()
+        second = devboost.load_config()
+        added = devboost.save_usage_account({"provider": "agy", "name": "personal"})
+        first["usage_accounts"][0]["hidden_menubar_groups"] = ["Gemini Models"]
+        second["usage_accounts"][0]["menubar_title_groups"] = ["Credits"]
+        devboost.save_config(first)
+        devboost.save_config(second)
+        accounts = devboost.get_usage_accounts()
+        self.assertEqual([item["id"] for item in accounts], [account["id"], added["id"]])
+        saved = accounts[0]
+        self.assertEqual(saved["hidden_menubar_groups"], ["Gemini Models"])
+        self.assertEqual(saved["menubar_title_groups"], ["Credits"])
 
     def test_slow_agy_refresh_returns_latest_menubar_visibility(self):
         account = devboost.save_usage_account({"provider": "agy", "name": "work"})
@@ -289,6 +363,74 @@ class TestUsageMonitoring(unittest.TestCase):
         self.assertTrue(second["stale"])
         self.assertEqual(second["quotas"], first["quotas"])
         self.assertEqual(second["last_valid_query_at"], first["last_valid_query_at"])
+
+    GROK_LIVE = {"source": "Grok live usage", "stale": False, "plan_type": "Premium",
+                 "quotas": [{"name": "Weekly · Current week", "used": 9.4, "limit": 100, "remaining": 90.6,
+                             "unit": "%", "reset_at": "2026-12-31T09:58:14Z", "window_minutes": 10080}],
+                 "balances": [{"name": "PAYG", "currency": "USD", "spent": 0.0, "mode": "unlimited"}]}
+
+    def test_grok_account_is_an_auto_source_with_live_refresh(self):
+        account = devboost.save_usage_account({"provider": "grok", "name": "art-ts"})
+        self.assertEqual(account["id"], "grok-art-ts")
+        self.assertTrue(account["has_command"])
+        with patch.object(devboost, "_read_grok_usage", return_value=dict(self.GROK_LIVE)) as read:
+            snapshot = devboost.get_usage_status()["snapshots"][account["id"]]
+            devboost.get_usage_status()
+        self.assertEqual(read.call_count, 1, "a fresh Grok snapshot is reused within the live window")
+        self.assertTrue(snapshot["ok"])
+        self.assertEqual(snapshot["source"], "Grok live usage")
+        self.assertEqual(snapshot["plan_type"], "Premium")
+        self.assertEqual(snapshot["quotas"][0]["window_minutes"], 10080)
+        self.assertEqual(snapshot["balances"][0]["mode"], "unlimited")
+        self.assertIn("last_valid_query_at", snapshot)
+
+    def test_grok_refresh_on_server_passes_selected_host(self):
+        account = devboost.save_usage_account({"provider": "grok", "name": "remote"})
+        server = {"id": "srv", "ssh_host": "art-ts"}
+        with patch.object(devboost, "_read_grok_usage", return_value=dict(self.GROK_LIVE)) as read, \
+                patch.object(devboost.usage_accounts.server_work, "connected") as connected, \
+                patch.object(devboost.usage_accounts.server_work, "check_current"):
+            connected.return_value.__enter__.return_value = None
+            connected.return_value.__exit__.return_value = False
+            result = devboost.refresh_usage_account(devboost.load_config()["usage_accounts"][0], server=server)
+        self.assertTrue(result["ok"])
+        self.assertEqual(read.call_args.kwargs["server"], server)
+        self.assertEqual(account["provider"], "grok")
+
+    def test_grok_groups_toggle_independently_and_weekly_defaults_to_title(self):
+        account = devboost.save_usage_account({"provider": "grok", "name": "work"})
+        self.assertEqual(account["menubar_title_groups"], ["Weekly"])
+        self.assertEqual(account["hidden_menubar_groups"], [])
+        selected = devboost.set_agy_menubar_title_group_visibility(account["id"], "PAYG", True)
+        self.assertEqual(selected["menubar_title_groups"], ["Weekly", "PAYG"])
+        selected = devboost.set_agy_menubar_title_group_visibility(account["id"], "Weekly", False)
+        self.assertEqual(selected["menubar_title_groups"], ["PAYG"])
+        selected = devboost.set_agy_menubar_title_group_visibility(account["id"], "PAYG", False)
+        self.assertEqual(selected["menubar_title_groups"], [], "an explicit empty selection is preserved")
+        hidden = devboost.set_agy_menubar_group_visibility(account["id"], "PAYG", False)
+        self.assertEqual(hidden["hidden_menubar_groups"], ["PAYG"])
+        ordered = devboost.set_agy_group_order(account["id"], ["PAYG", "Weekly"])
+        self.assertEqual(ordered["agy_group_order"], ["PAYG", "Weekly"])
+
+    def test_group_settings_reject_ungrouped_providers(self):
+        account = devboost.save_usage_account({"provider": "claude", "name": "work"})
+        for call in (lambda: devboost.set_agy_menubar_group_visibility(account["id"], "Weekly", False),
+                     lambda: devboost.set_agy_menubar_title_group_visibility(account["id"], "Weekly", True),
+                     lambda: devboost.set_agy_group_order(account["id"], ["Weekly"])):
+            with self.assertRaises(ValueError):
+                call()
+
+    def test_grok_failure_keeps_last_live_values_as_stale(self):
+        account = devboost.save_usage_account({"provider": "grok", "name": "work"})
+        with patch.object(devboost, "_read_grok_usage", return_value=dict(self.GROK_LIVE)):
+            first = devboost.get_usage_status()["snapshots"][account["id"]]
+        with patch.object(devboost, "_read_grok_usage", side_effect=ValueError("Grok usage query failed.")):
+            second = devboost.get_usage_status(refresh=True)["snapshots"][account["id"]]
+        self.assertTrue(second["stale"])
+        self.assertEqual(second["quotas"], first["quotas"])
+        self.assertEqual(second["balances"], first["balances"])
+        self.assertEqual(second["last_valid_query_at"], first["last_valid_query_at"])
+        self.assertIn("Showing last successful Grok values", second["message"])
 
     def test_claude_failure_keeps_last_live_windows_over_local_tokens(self):
         account = devboost.save_usage_account({"provider": "claude", "name": "work"})

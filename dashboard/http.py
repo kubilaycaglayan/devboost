@@ -428,9 +428,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "account": save_usage_account(body)})
             except ValueError as e:
                 self._send_json({"ok": False, "message": str(e)}, status=400)
+        elif path == "/api/usage/accounts/menubar-dropdown":
+            try:
+                account = set_usage_menubar_dropdown_visibility(body.get("id"), body.get("visible"))
+                self._send_json({"ok": True, "account": account})
+            except ValueError as e:
+                self._send_json({"ok": False, "message": str(e)}, status=400)
         elif path == "/api/usage/accounts/menubar-group":
             try:
                 account = set_agy_menubar_group_visibility(body.get("id"), body.get("group"), body.get("visible"))
+                self._send_json({"ok": True, "account": account})
+            except ValueError as e:
+                self._send_json({"ok": False, "message": str(e)}, status=400)
+        elif path == "/api/usage/accounts/agy-group-order":
+            try:
+                account = set_agy_group_order(body.get("id"), body.get("order"))
+                self._send_json({"ok": True, "account": account})
+            except ValueError as e:
+                self._send_json({"ok": False, "message": str(e)}, status=400)
+        elif path == "/api/usage/accounts/menubar-title-group":
+            try:
+                account = set_agy_menubar_title_group_visibility(body.get("id"), body.get("group"), body.get("visible"))
                 self._send_json({"ok": True, "account": account})
             except ValueError as e:
                 self._send_json({"ok": False, "message": str(e)}, status=400)

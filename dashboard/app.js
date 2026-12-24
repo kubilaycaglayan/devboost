@@ -210,24 +210,87 @@
       const caption = remaining ? `<div class="usage-meter-caption">${escapeHtml(remaining)}</div>` : "";
       return `<div class="usage-quota"><div class="usage-meter-header"><span>${name}</span>${reset ? `<small class="usage-meter-reset">${escapeHtml(reset)}</small>` : ""}</div><div class="usage-meter ${usageGrade(percent)}" role="meter" aria-label="${name} remaining quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${rounded}"><span style="width:${remainingPercent.toFixed(2)}%"></span><strong class="usage-meter-label">${rounded}% left</strong></div>${caption}</div>`;
     }
-    function renderAccountQuotas(account, quotas) {
-      const seenGroups = new Set();
+    // Providers whose quota rows are split into independently toggled,
+    // reorderable groups (per-group dropdown and menubar-title selection).
+    const USAGE_GROUPED_PROVIDERS = ["agy", "grok"];
+    function grokPaygSummary(balance) {
+      const mode = String(balance.mode || "");
+      const label = mode ? mode.charAt(0).toUpperCase() + mode.slice(1) : "Pay as you go";
+      const money = value => `$${Number(value).toFixed(2)}`;
+      if (balance.limit != null && balance.spent != null) return `${label} · ${money(balance.spent)} of ${money(balance.limit)} spent`;
+      return balance.spent != null ? `${label} · ${money(balance.spent)} spent` : label;
+    }
+    function renderAccountQuotas(account, quotas, balances = []) {
       const hiddenGroups = new Set(account.hidden_menubar_groups || []);
-      return quotas.map(quota => {
-        let toggle = "";
+      const idArg = escapeHtml(JSON.stringify(String(account.id || "")));
+      const groupToggle = group => {
+        const groupArg = escapeHtml(JSON.stringify(group));
+        return `<label class="usage-menubar-group-toggle"><input type="checkbox" ${hiddenGroups.has(group) ? "" : "checked"} onchange="toggleAgyMenubarGroup(${idArg}, ${groupArg}, this)"><span>Show ${escapeHtml(group)} in dropdown</span></label>`;
+      };
+      if (!USAGE_GROUPED_PROVIDERS.includes(account.provider)) return quotas.map(renderUsageQuota).join("");
+      const defaultGroup = account.provider === "grok" ? "Weekly" : "Agy models";
+      const groups = new Map();
+      quotas.forEach(quota => {
         const name = String(quota.name || "");
         const separator = name.indexOf(" · ");
-        if (account.provider === "agy" && separator > 0) {
-          const group = name.slice(0, separator);
-          if (!/gemini/i.test(group) && !seenGroups.has(group)) {
-            seenGroups.add(group);
-            const idArg = escapeHtml(JSON.stringify(String(account.id || "")));
-            const groupArg = escapeHtml(JSON.stringify(group));
-            toggle = `<label class="usage-menubar-group-toggle"><input type="checkbox" ${hiddenGroups.has(group) ? "" : "checked"} onchange="toggleAgyMenubarGroup(${idArg}, ${groupArg}, this)"><span>Show ${escapeHtml(group)} in menubar</span></label>`;
-          }
-        }
-        return toggle + renderUsageQuota(quota);
+        const group = separator > 0 ? name.slice(0, separator) : defaultGroup;
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(renderUsageQuota(quota));
+      });
+      const creditBalance = account.provider === "agy" && balances.find(balance => balance.currency === "credits" && balance.remaining != null);
+      if (creditBalance) groups.set("Credits", [`<div class="usage-quota-text"><span>Credits</span><strong>${usageNumber(creditBalance.remaining)} credits left</strong></div>`]);
+      const paygBalance = account.provider === "grok" && balances.find(balance => balance.name === "PAYG");
+      if (paygBalance) groups.set("PAYG", [`<div class="usage-quota-text"><span>Pay as you go</span><strong>${escapeHtml(grokPaygSummary(paygBalance))}</strong></div>`]);
+      const order = [...new Set([...(account.agy_group_order || []), ...groups.keys()])].filter(group => groups.has(group));
+      return order.map(group => {
+        const groupArg = escapeHtml(JSON.stringify(group));
+        return `<div class="agy-usage-group" data-agy-group="${escapeHtml(group)}" ondragover="onAgyGroupDragOver(event)" ondrop="onAgyGroupDrop(event, ${idArg})">` +
+          `<div class="agy-usage-group-controls">${groupToggle(group)}<button type="button" class="agy-group-drag-handle" draggable="true" ondragstart="onAgyGroupDragStart(event, ${idArg}, ${groupArg})" ondragend="onAgyGroupDragEnd(event)" aria-label="Drag ${escapeHtml(group)} group to reorder" title="Drag group to reorder">⠿</button></div>` +
+          groups.get(group).join("") + `</div>`;
       }).join("");
+    }
+    let agyGroupDrag = null;
+    function onAgyGroupDragStart(event, accountId, group) {
+      event.stopPropagation();
+      agyGroupDrag = {accountId, group};
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", group);
+    }
+    function onAgyGroupDragOver(event) {
+      if (!agyGroupDrag) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "move";
+    }
+    function onAgyGroupDragEnd(event) {
+      event.stopPropagation();
+      agyGroupDrag = null;
+    }
+    async function onAgyGroupDrop(event, accountId) {
+      if (!agyGroupDrag || agyGroupDrag.accountId !== accountId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const source = Array.from(event.currentTarget.parentNode.children).find(node => node.dataset.agyGroup === agyGroupDrag.group);
+      const target = event.currentTarget;
+      agyGroupDrag = null;
+      if (!source || source === target) return;
+      const parent = target.parentNode;
+      const before = event.clientY < target.getBoundingClientRect().top + target.getBoundingClientRect().height / 2;
+      parent.insertBefore(source, before ? target : target.nextSibling);
+      const order = Array.from(parent.children).filter(node => node.dataset.agyGroup).map(node => node.dataset.agyGroup);
+      const account = usageAccounts.find(item => item.id === accountId);
+      try {
+        const response = await fetch("/api/usage/accounts/agy-group-order", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({id: accountId, order})
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.message || "Could not save group order");
+        if (account) account.agy_group_order = data.account.agy_group_order || [];
+      } catch (error) {
+        renderUsage({accounts: usageAccounts, snapshots: usageSnapshots});
+        showToast(error.message || "Could not save group order");
+      }
     }
     async function toggleAgyMenubarGroup(accountId, group, input) {
       input.disabled = true;
@@ -243,6 +306,24 @@
       } catch (error) {
         input.checked = !input.checked;
         showToast(error.message || "Could not save menubar group setting");
+      } finally {
+        input.disabled = false;
+      }
+    }
+    async function toggleUsageMenubarDropdown(accountId, input) {
+      input.disabled = true;
+      try {
+        const response = await fetch("/api/usage/accounts/menubar-dropdown", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({id: accountId, visible: input.checked})
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.message || "Could not save dropdown setting");
+        const account = usageAccounts.find(item => item.id === accountId);
+        if (account) account.show_in_menubar_dropdown = data.account.show_in_menubar_dropdown;
+      } catch (error) {
+        input.checked = !input.checked;
+        showToast(error.message || "Could not save dropdown setting");
       } finally {
         input.disabled = false;
       }
@@ -372,16 +453,18 @@
       }
       body.innerHTML = usageAccounts.map(a => {
         const s = usageSnapshots[a.id] || {};
+        const accountId = escapeHtml(JSON.stringify(String(a.id || "")));
         // Only Codex reports a count of reset credits.  Other providers'
         // reset_at fields describe when a quota window renews, not resets the
         // user can spend.
         const resetCount = a.provider === "codex" ? (s.available_resets || 0) : 0;
         const resetSummary = resetCount ? `<span class="usage-reset-summary" role="status" aria-label="${resetCount} usage limit resets available">${resetCount}X RESETS</span>` : "";
         const warning = s.stale ? `<div class="usage-stale" role="status">Stale · ${escapeHtml(s.message || "Live quota could not be verified.")}</div>` : "";
-        const quotas = warning + resetSummary + (renderAccountQuotas(a, s.quotas || []) || (s.ok ? "No quota data" : escapeHtml(s.message || "Unavailable")));
-        const balances = a.provider === "codex" && s.credits_unlimited ? "Unlimited credits" : ((s.balances || []).map(b => `${b.name ? escapeHtml(b.name) + ": " : ""}${b.remaining != null ? `${usageNumber(b.remaining)} ${escapeHtml(b.currency || "USD")}` : (b.spent != null ? `spent ${usageNumber(b.spent)} ${escapeHtml(b.currency || "USD")}` : "—")}`).join("<br>") || "—");
-        const accountId = escapeHtml(JSON.stringify(String(a.id || "")));
-        const source = (a.provider === "codex" || a.provider === "agy" || a.provider === "claude" || a.provider === "deepseek") ? `<div class="usage-source">${escapeHtml(s.source || "Awaiting live query")}${s.plan_type ? " · " + escapeHtml(s.plan_type) : ""}</div>` : "";
+        const grouped = USAGE_GROUPED_PROVIDERS.includes(a.provider);
+        const dropdownToggle = grouped ? "" : `<label class="usage-menubar-group-toggle"><input type="checkbox" ${a.show_in_menubar_dropdown === false ? "" : "checked"} onchange="toggleUsageMenubarDropdown(${accountId}, this)"><span>Show in dropdown</span></label>`;
+        const quotas = dropdownToggle + warning + resetSummary + (renderAccountQuotas(a, s.quotas || [], s.balances || []) || (s.ok ? "No quota data" : escapeHtml(s.message || "Unavailable")));
+        const balances = grouped ? "—" : (a.provider === "codex" && s.credits_unlimited ? "Unlimited credits" : ((s.balances || []).map(b => `${b.name ? escapeHtml(b.name) + ": " : ""}${b.remaining != null ? `${usageNumber(b.remaining)} ${escapeHtml(b.currency || "USD")}` : (b.spent != null ? `spent ${usageNumber(b.spent)} ${escapeHtml(b.currency || "USD")}` : "—")}`).join("<br>") || "—"));
+        const source = (a.provider === "codex" || a.provider === "agy" || a.provider === "claude" || a.provider === "grok" || a.provider === "deepseek") ? `<div class="usage-source">${escapeHtml(s.source || "Awaiting live query")}${s.plan_type ? " · " + escapeHtml(s.plan_type) : ""}</div>` : "";
         return `<tr data-usage-id="${escapeHtml(String(a.id || ""))}"><td>${escapeHtml(a.provider)}</td><td><span class="usage-account-name">${escapeHtml(a.name)}</span>${source}</td><td>${quotas}</td><td>${balances}</td><td class="mono usage-age" data-last-valid-query="${escapeHtml(s.last_valid_query_at || (s.ok && !s.stale ? s.updated_at : ""))}">${usageUpdated(s)}</td><td><div class="usage-actions"><button type="button" class="usage-action-icon" onclick="editUsageAccount(${accountId})" title="Edit account" aria-label="Edit account">⚙</button><button type="button" class="usage-action-icon usage-remove-icon" onclick="removeUsageAccount(${accountId})" title="Remove account" aria-label="Remove account">✕</button><button type="button" class="usage-drag-handle" draggable="true" ondragstart="onUsageRowDragStart(event, ${accountId})" ondragend="onUsageRowDragEnd()" title="Drag to reorder" aria-label="Drag to reorder">⠿</button></div></td></tr>`;
       }).join("");
     }
@@ -530,7 +613,7 @@
     }
     async function saveUsageFromModal() {
       const payload = {id: editingUsageId, provider: document.getElementById("usage-provider").value, name: document.getElementById("usage-name").value.trim(), usage_command: document.getElementById("usage-command").value.trim(), balance_url: document.getElementById("usage-url").value.trim(), token_env: document.getElementById("usage-token-env").value.trim(), local_path: document.getElementById("usage-local-path").value.trim(), organization: document.getElementById("usage-organization").value.trim(), project: document.getElementById("usage-project").value.trim(), api_mode: document.getElementById("usage-api-mode").checked, api_days: parseInt(document.getElementById("usage-api-days").value, 10) || 1};
-      const autoSource = ["codex", "agy", "claude", "opencode"].includes(payload.provider);
+      const autoSource = ["codex", "agy", "claude", "grok", "opencode"].includes(payload.provider);
       if (payload.provider === "codex") payload.codex_home = document.getElementById("usage-codex-home").value.trim();
       if (!payload.name || (!payload.usage_command && !payload.balance_url && !autoSource)) { alert("Enter an account name and a command or HTTPS URL."); return; }
       const response = await fetch("/api/usage/accounts", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)});

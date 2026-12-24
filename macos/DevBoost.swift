@@ -361,16 +361,19 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 // from its primary and secondary quota windows.
                                 resetCount = max(0, (snapshot?["available_resets"] as? NSNumber)?.intValue ?? 0)
                             }
-                            if provider.lowercased() == "agy" {
+                            if self.isGroupedProvider(provider) {
+                                let isGrok = provider.lowercased() == "grok"
                                 let balances = snapshot?["balances"] as? [[String: Any]] ?? []
-                                let credits = balances.first { ($0["currency"] as? String) == "credits" }
+                                let credits = isGrok ? nil : balances.first { ($0["currency"] as? String) == "credits" }
+                                let payg = isGrok ? balances.first { ($0["name"] as? String) == "PAYG" } : nil
                                 var liveGroups: [String] = []
                                 for quota in quotas {
                                     let rawName = quota["name"] as? String ?? ""
-                                    let group = rawName.components(separatedBy: " · ").first ?? "Agy models"
+                                    let group = rawName.components(separatedBy: " · ").first ?? (isGrok ? "Weekly" : "Agy models")
                                     if !liveGroups.contains(group) { liveGroups.append(group) }
                                 }
                                 if credits != nil { liveGroups.append("Credits") }
+                                if payg != nil { liveGroups.append("PAYG") }
                                 let savedOrder = account["agy_group_order"] as? [String] ?? []
                                 let orderedGroups = savedOrder.filter { liveGroups.contains($0) } + liveGroups.filter { !savedOrder.contains($0) }
                                 for group in orderedGroups where !hiddenGroups.contains(group) {
@@ -380,6 +383,8 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                         if let remaining = (credits?["remaining"] as? NSNumber)?.doubleValue {
                                             self.addIndentedItem(to: menu, title: "\(self.compactNumber(remaining)) credits left")
                                         }
+                                    } else if group == "PAYG", let payg = payg {
+                                        self.addIndentedItem(to: menu, title: self.grokPaygMenuText(payg))
                                     } else {
                                         for quota in quotas where (quota["name"] as? String ?? "").components(separatedBy: " · ").first == group {
                                             self.addQuotaRow(to: menu, quota: quota, provider: provider)
@@ -647,7 +652,7 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let provider = account["provider"] as? String ?? "Provider"
             let label = menuBarProviderLabel(provider)
             let rawQuotas = snapshot["quotas"] as? [[String: Any]] ?? []
-            if provider.lowercased() == "agy" {
+            if isGroupedProvider(provider) {
                 let selectedGroups = account["menubar_title_groups"] as? [String] ?? []
                 let savedOrder = account["agy_group_order"] as? [String] ?? []
                 let groups = savedOrder.filter { selectedGroups.contains($0) } + selectedGroups.filter { !savedOrder.contains($0) }
@@ -657,6 +662,10 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         let balances = snapshot["balances"] as? [[String: Any]] ?? []
                         let credits = balances.first { ($0["currency"] as? String) == "credits" }
                         value = (credits?["remaining"] as? NSNumber).map { "\(compactNumber($0.doubleValue)) cts" }
+                    } else if group == "PAYG" {
+                        let balances = snapshot["balances"] as? [[String: Any]] ?? []
+                        let payg = balances.first { ($0["name"] as? String) == "PAYG" }
+                        value = (payg?["spent"] as? NSNumber).map { String(format: "$%.2f", $0.doubleValue) }
                     } else {
                         let groupQuotas = rawQuotas.filter {
                             ($0["name"] as? String ?? "").components(separatedBy: " · ").first == group
@@ -669,10 +678,11 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     if let value = value {
                         let title: String?
-                        switch group {
-                        case "Gemini Models": title = "Agy"
-                        case "Claude and GPT models": title = "Oth"
-                        case "Credits": title = nil
+                        switch (provider.lowercased(), group) {
+                        case ("grok", "Weekly"): title = label
+                        case ("agy", "Gemini Models"): title = "Agy"
+                        case ("agy", "Claude and GPT models"): title = "Oth"
+                        case ("agy", "Credits"): title = nil
                         default: title = "\(label) \(group.replacingOccurrences(of: " Models", with: ""))"
                         }
                         summaries.append(title.map { "\($0) \(value)" } ?? value)
@@ -744,11 +754,28 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return name.contains("5h") || name.contains("5-hour") || name.contains("five hour")
     }
 
+    /// Providers whose quotas are split into independently toggled groups
+    /// (per-group dropdown visibility, menubar-title selection, and order).
+    private func isGroupedProvider(_ provider: String) -> Bool {
+        ["agy", "grok"].contains(provider.lowercased())
+    }
+
+    private func grokPaygMenuText(_ balance: [String: Any]) -> String {
+        let mode = (balance["mode"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let label = mode.isEmpty ? "Pay as you go" : mode.prefix(1).uppercased() + mode.dropFirst()
+        guard let spent = (balance["spent"] as? NSNumber)?.doubleValue else { return label }
+        if let limit = (balance["limit"] as? NSNumber)?.doubleValue {
+            return "\(label) · \(String(format: "$%.2f", spent)) of \(String(format: "$%.2f", limit)) spent"
+        }
+        return "\(label) · \(String(format: "$%.2f", spent)) spent"
+    }
+
     private func menuBarProviderLabel(_ provider: String) -> String {
         switch provider.lowercased() {
         case "codex": return "Cdx"
         case "agy": return "Agy"
         case "claude": return "Cl"
+        case "grok": return "Grk"
         case "deepseek": return "Ds"
         case "opencode": return "OC"
         default: return provider.prefix(1).uppercased() + provider.dropFirst().prefix(2)
