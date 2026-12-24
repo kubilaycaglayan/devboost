@@ -14,6 +14,7 @@ import urllib.request
 from remote_transport import run_ssh_command
 from . import codex_usage
 from . import claude_usage
+from . import mistral_usage
 from .usage import parse_opencode_stats, provider_default_command, safe_number
 
 
@@ -294,6 +295,145 @@ def read_grok_usage(runtime, account, server=None):
     except (TypeError, ValueError):
         raise ValueError("Grok usage query returned invalid JSON.") from None
     return normalize_grok_usage(payload)
+
+
+MISTRAL_SOURCE = "Mistral Vibe live usage"
+MISTRAL_USAGE_ERROR = "Mistral usage query failed. Check that Vibe is installed and signed in on this host."
+
+
+def _mistral_python():
+    """Find the Python environment that owns the installed Vibe package."""
+    candidates = [os.path.expanduser("~/.local/share/uv/tools/mistral-vibe/bin/python")]
+    for launcher in (shutil.which("vibe"), os.path.expanduser("~/.local/bin/vibe")):
+        if not launcher:
+            continue
+        real_launcher = os.path.realpath(launcher)
+        candidates.append(os.path.join(os.path.dirname(real_launcher), "python"))
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _mistral_remote_command(script):
+    """Build a remote command that finds Vibe without relying on SSH PATH."""
+    return (
+        'export PATH="$HOME/.local/bin:$PATH"; '
+        'if [ -x "$HOME/.local/share/uv/tools/mistral-vibe/bin/python" ]; then '
+        'vibe_python="$HOME/.local/share/uv/tools/mistral-vibe/bin/python"; '
+        'else '
+        'vibe_launcher="$HOME/.local/bin/vibe"; '
+        'if [ ! -x "$vibe_launcher" ]; then vibe_launcher="$(command -v vibe 2>/dev/null || true)"; fi; '
+        '[ -n "$vibe_launcher" ] || exit 127; '
+        'vibe_python="$(head -n 1 "$vibe_launcher" | sed "s/^#!//")"; '
+        '[ -x "$vibe_python" ] || exit 127; '
+        'fi; '
+        'cd "$HOME" && exec "$vibe_python" -c ' + shlex.quote(script)
+    )
+
+
+def _parse_mistral_envelope(result):
+    if result.returncode == 127:
+        raise ValueError(mistral_usage.MISTRAL_VIBE_MISSING)
+    if result.returncode:
+        raise ValueError(MISTRAL_USAGE_ERROR)
+    try:
+        envelope = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        raise ValueError("Mistral usage query returned invalid JSON.") from None
+    if not isinstance(envelope, dict):
+        raise ValueError("Mistral usage query returned invalid data.")
+    known_errors = {mistral_usage.MISTRAL_VIBE_MISSING, mistral_usage.MISTRAL_USAGE_UNAVAILABLE}
+    error = envelope.get("error")
+    if isinstance(error, str) and error in known_errors:
+        raise ValueError(error)
+    if error:
+        raise ValueError(MISTRAL_USAGE_ERROR)
+    payload = envelope.get("result")
+    if not isinstance(payload, dict):
+        raise ValueError("Mistral usage query returned invalid data.")
+    return payload
+
+
+def normalize_mistral_usage(payload):
+    """Map Vibe's billing budget to remaining-percentage quota rows."""
+    if not isinstance(payload, dict):
+        raise ValueError("Mistral returned invalid quota data.")
+    subscription = payload.get("subscription")
+    if not isinstance(subscription, dict):
+        subscription = payload
+    budget = payload.get("budget")
+    if not isinstance(budget, dict):
+        budget = payload.get("vibe_budget")
+    if not isinstance(budget, dict):
+        raise ValueError("Mistral returned no Vibe budget data.")
+
+    raw_windows = budget.get("windows")
+    if not isinstance(raw_windows, list) or not raw_windows:
+        raw_windows = [{"name": "month"}]
+    quotas = []
+    for raw_window in raw_windows:
+        if not isinstance(raw_window, dict):
+            continue
+        name = str(raw_window.get("name") or "month")
+        used = safe_number(raw_window.get("usage_percentage"))
+        if used is None and (name == "month" or len(raw_windows) == 1):
+            used = safe_number(budget.get("usage_percentage"))
+        if used is None or used < 0:
+            continue
+        label = name.capitalize()
+        quotas.append({
+            "name": f"{label} · Current {name}",
+            "used": used,
+            "limit": 100,
+            "remaining": max(0.0, 100 - used),
+            "unit": "%",
+            "reset_at": raw_window.get("resets_at") or budget.get("reset_at"),
+            "window": name,
+        })
+    if not quotas:
+        raise ValueError("Mistral returned no Vibe budget data.")
+
+    result = {
+        "source": MISTRAL_SOURCE,
+        "stale": False,
+        "quotas": quotas,
+        "balances": [],
+        "plan_type": subscription.get("plan_name"),
+    }
+    payg = budget.get("payg_enabled")
+    if payg is None:
+        payg = subscription.get("vibe_payg_enabled")
+    if isinstance(payg, bool):
+        result["payg_enabled"] = payg
+    return result
+
+
+def read_mistral_usage(runtime, account, server=None):
+    """Read Mistral's Vibe budget through Vibe on the selected host."""
+    with open(mistral_usage.__file__, encoding="utf-8") as stream:
+        script = stream.read()
+    try:
+        if server:
+            remote_script = _mistral_remote_command(script)
+            result = run_ssh_command(
+                server["ssh_host"], shlex.join(["sh", "-lc", remote_script]),
+                timeout=runtime.USAGE_TIMEOUT, connect_timeout=5,
+            )
+        else:
+            executable = _mistral_python()
+            if not executable:
+                raise ValueError(mistral_usage.MISTRAL_VIBE_MISSING)
+            result = subprocess.run(
+                [executable, "-c", script], capture_output=True, text=True,
+                timeout=runtime.USAGE_TIMEOUT, check=False,
+                cwd=os.path.expanduser("~"),
+            )
+    except ValueError:
+        raise
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError(MISTRAL_USAGE_ERROR) from None
+    return normalize_mistral_usage(_parse_mistral_envelope(result))
 
 
 def read_claude_usage(runtime, account, server=None):

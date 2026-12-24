@@ -46,7 +46,7 @@ def get_usage_accounts(cfg=None):
              "hidden_menubar_groups": list(a.get("hidden_menubar_groups") or []) if a.get("provider") in GROUPED_USAGE_PROVIDERS else [],
              "menubar_title_groups": _menubar_title_groups(a) if a.get("provider") in GROUPED_USAGE_PROVIDERS else [],
              "agy_group_order": list(a.get("agy_group_order") or []) if a.get("provider") in GROUPED_USAGE_PROVIDERS else [],
-             "has_command": bool(a.get("usage_command") or a.get("command") or _provider_default_command(a.get("provider")) or a.get("provider") in ("codex", "claude", "grok")),
+             "has_command": bool(a.get("usage_command") or a.get("command") or _provider_default_command(a.get("provider")) or a.get("provider") in ("codex", "claude", "grok", "mistral")),
              "has_balance_url": bool(a.get("balance_url") or a.get("usage_url")),
              # These are configuration metadata, not credentials, and are
              # returned so an existing account can be edited in the dashboard.
@@ -111,6 +111,8 @@ def _refresh_usage_account(account, server=None):
             payload = _read_agy_usage(account, server=server)
         elif account.get("provider") == "grok":
             payload = _read_grok_usage(account, server=server)
+        elif account.get("provider") == "mistral":
+            payload = _read_mistral_usage(account, server=server)
         elif _provider_default_command(account.get("provider")):
             payload = _read_usage_command(account, server=server)
         elif account.get("provider") == "claude":
@@ -135,6 +137,9 @@ def _refresh_usage_account(account, server=None):
         if account.get("provider") == "grok" and payload.get("source") == "Grok live usage":
             # Already normalized; keep window_minutes and the PAYG mode that
             # the generic normalizer would drop.
+            result = {"ok": True, **payload}
+        elif account.get("provider") == "mistral" and payload.get("source") == "Mistral Vibe live usage":
+            # Already normalized; retain window and PAYG metadata.
             result = {"ok": True, **payload}
         else:
             result = {"ok": True, **_normalize_usage_payload(payload)}
@@ -186,7 +191,7 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
     def snapshot_key(account):
         return account.get("id") if not server else f"{server_id}:{account.get('id')}"
     def live_quota_due(account):
-        if account.get("provider") not in ("codex", "agy", "claude", "deepseek", "grok"):
+        if account.get("provider") not in ("codex", "agy", "claude", "deepseek", "grok", "mistral"):
             return False
         try:
             checked = datetime.datetime.fromisoformat(snapshots.get(snapshot_key(account), {}).get("updated_at", ""))
@@ -217,6 +222,13 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
                         result.update({field: previous[field] for field in ("quotas", "balances", "source", "plan_type") if field in previous})
                         result["stale"] = True
                         result["message"] = result.get("message", "Live query failed.") + " Showing last successful Grok values."
+                    if previous.get("last_valid_query_at"):
+                        result["last_valid_query_at"] = previous["last_valid_query_at"]
+                if account.get("provider") == "mistral" and (not result.get("ok") or result.get("stale")):
+                    if previous.get("source") == "Mistral Vibe live usage":
+                        result.update({field: previous[field] for field in ("quotas", "balances", "source", "plan_type", "payg_enabled") if field in previous})
+                        result["stale"] = True
+                        result["message"] = result.get("message", "Live query failed.") + " Showing last successful Mistral values."
                     if previous.get("last_valid_query_at"):
                         result["last_valid_query_at"] = previous["last_valid_query_at"]
                 if account.get("provider") == "claude" and (not result.get("ok") or result.get("stale")):
@@ -251,7 +263,7 @@ def get_usage_status(refresh=False, account_id=None, server_ref=None, cached_onl
 def save_usage_account(data):
     provider, name = str(data.get("provider") or "").strip().lower(), str(data.get("name") or "").strip()
     if provider not in USAGE_PROVIDERS and provider not in ("deepseek", "custom"):
-        raise ValueError("provider must be codex, agy, claude, grok, deepseek, opencode, or custom")
+        raise ValueError("provider must be codex, agy, claude, grok, mistral, deepseek, opencode, or custom")
     if not name:
         raise ValueError("account name is required")
     cfg, accounts = load_config(), None

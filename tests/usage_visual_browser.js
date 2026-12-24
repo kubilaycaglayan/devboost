@@ -155,6 +155,21 @@ async function main() {
   assert.equal(grok.accountToggle, false, "Grok uses per-group toggles like Agy");
   assert.equal(grok.source, "Grok live usage · Premium");
 
+  const mistral = await evaluate(`(() => {
+    renderUsage({accounts: [{id: "mistral-visual", provider: "mistral", name: "Visual Mistral",
+      show_in_menubar_dropdown: true}],
+      snapshots: {"mistral-visual": {ok: true, source: "Mistral Vibe live usage", plan_type: "FREE", quotas: [
+        {name: "Month · Current month", used: 6.2628562, remaining: 93.7371438, limit: 100, unit: "%", window: "month", reset_at: "2027-01-11T00:00:00Z"}
+      ], balances: []}}});
+    const row = document.querySelector('#usage-body tr[data-usage-id="mistral-visual"]');
+    return {meter: row.querySelector('.usage-meter-label')?.textContent,
+      source: row.querySelector('.usage-source')?.textContent,
+      accountToggle: !!row.querySelector(':scope > td > label.usage-menubar-group-toggle')};
+  })()`);
+  assert.equal(mistral.meter, "94% left");
+  assert.equal(mistral.source, "Mistral Vibe live usage · FREE");
+  assert.equal(mistral.accountToggle, true);
+
   const providerToggles = await evaluate(`(() => {
     renderUsage({accounts: [
       {id: "codex-visual", provider: "codex", name: "Codex", show_in_menubar_dropdown: false},

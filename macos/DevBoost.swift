@@ -776,6 +776,7 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "agy": return "Agy"
         case "claude": return "Cl"
         case "grok": return "Grk"
+        case "mistral": return "Mst"
         case "deepseek": return "Ds"
         case "opencode": return "OC"
         default: return provider.prefix(1).uppercased() + provider.dropFirst().prefix(2)
