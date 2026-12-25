@@ -113,7 +113,9 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn("func setWidth(_ width: CGFloat)", self.swift)
         self.assertIn("let count = kind == .weekly ? 7 : 1", self.swift)
         self.assertIn("if let resetDate = resetDate", self.swift)
-        self.assertIn("windowMinutes ?? (kind == .weekly ? 10080 : 300)", self.swift)
+        self.assertIn("windowMinutes ?? defaultWindowMinutes", self.swift)
+        self.assertIn("case .fiveHour: return 300", self.swift)
+        self.assertIn("case .weekly: return 10080", self.swift)
         self.assertNotIn("NSNull()", self.swift)
         self.assertIn('name = name.replacingOccurrences(of: "Weekly Limit Remaining", with: "Weekly")', self.swift)
 
@@ -185,6 +187,15 @@ class TestMenuBarUsage(unittest.TestCase):
         self.assertIn('self.addIndentedItem(to: menu, title: self.grokPaygMenuText(payg))', self.swift)
         self.assertIn('case ("grok", "Weekly"): title = label', self.swift)
         self.assertIn('value = (payg?["spent"] as? NSNumber).map { String(format: "$%.2f", $0.doubleValue) }', self.swift)
+
+    def test_monthly_mistral_quota_uses_native_month_bar(self):
+        self.assertIn("enum Kind { case fiveHour, weekly, monthly }", self.swift)
+        self.assertIn('if abs(minutes - 43200) < 1 || abs(minutes - 44640) < 1 { return .monthly }', self.swift)
+        self.assertIn('if window == "month" || window == "monthly"', self.swift)
+        self.assertIn('kind == .monthly ? "Monthly limit" : "Five hour limit"', self.swift)
+        self.assertIn('kind == .monthly ? "Month" : "5h"', self.swift)
+        self.assertIn("case .monthly: return 30 * 24 * 60", self.swift)
+        self.assertIn("windowMinutes ?? defaultWindowMinutes", self.swift)
 
 
 if __name__ == "__main__":

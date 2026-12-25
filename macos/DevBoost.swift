@@ -535,12 +535,14 @@ final class DevBoostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let minutes = (quota["window_minutes"] as? NSNumber)?.doubleValue {
             if abs(minutes - 300) < 1 { return .fiveHour }
             if abs(minutes - 10080) < 1 { return .weekly }
+            if abs(minutes - 43200) < 1 || abs(minutes - 44640) < 1 { return .monthly }
         }
         let name = (quota["name"] as? String ?? "").lowercased()
         let window = (quota["window"] as? String ?? "").lowercased()
         let label = name + " " + window
         if label.contains("weekly") || label.contains("week") || label.contains("7-day") { return .weekly }
         if label.contains("5-hour") || label.contains("five hour") || label.contains("5h") { return .fiveHour }
+        if window == "month" || window == "monthly" || label.contains("month") || label.contains("30-day") || label.contains("31-day") { return .monthly }
         return nil
     }
 
@@ -979,12 +981,20 @@ private func runWorker(executable: String, arguments: [String]) -> Int32 {
 }
 
 private final class UsageBarView: NSView {
-    enum Kind { case fiveHour, weekly }
+    enum Kind { case fiveHour, weekly, monthly }
     private let remainingPercent: Double
     private let kind: Kind
     private let resetDate: Date?
     private let windowMinutes: Double?
     private var barWidth: CGFloat = 380
+
+    private var defaultWindowMinutes: Double {
+        switch kind {
+        case .fiveHour: return 300
+        case .weekly: return 10080
+        case .monthly: return 30 * 24 * 60
+        }
+    }
 
     init(remainingPercent: Double, kind: Kind, resetDate: Date?, windowMinutes: Double?) {
         self.remainingPercent = min(100, max(0, remainingPercent))
@@ -993,7 +1003,7 @@ private final class UsageBarView: NSView {
         self.windowMinutes = windowMinutes
         super.init(frame: NSRect(x: 0, y: 0, width: 380, height: 26))
         setAccessibilityRole(.progressIndicator)
-        setAccessibilityLabel(kind == .weekly ? "Weekly limit" : "Five hour limit")
+        setAccessibilityLabel(kind == .weekly ? "Weekly limit" : (kind == .monthly ? "Monthly limit" : "Five hour limit"))
         setAccessibilityValue("\(Int(self.remainingPercent.rounded())) percent left")
     }
 
@@ -1011,9 +1021,9 @@ private final class UsageBarView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let icon = NSImage(systemSymbolName: kind == .weekly ? "calendar" : "clock", accessibilityDescription: nil)
+        let icon = NSImage(systemSymbolName: kind == .fiveHour ? "clock" : "calendar", accessibilityDescription: nil)
         icon?.draw(in: NSRect(x: 24, y: 7, width: 13, height: 13))
-        let label = kind == .weekly ? "Week" : "5h"
+        let label = kind == .weekly ? "Week" : (kind == .monthly ? "Month" : "5h")
         (label as NSString).draw(at: NSPoint(x: 44, y: 6), withAttributes: [
             .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor
         ])
@@ -1040,7 +1050,7 @@ private final class UsageBarView: NSView {
             }
         }
         if let resetDate = resetDate {
-            let duration = max(1, (windowMinutes ?? (kind == .weekly ? 10080 : 300)) * 60)
+            let duration = max(1, (windowMinutes ?? defaultWindowMinutes) * 60)
             let left = min(1, max(0, resetDate.timeIntervalSinceNow / duration))
             let markerX = barX + barWidth * CGFloat(left)
             NSColor.black.withAlphaComponent(0.45).setFill()
