@@ -1,0 +1,20 @@
+# Generated XcodeGen project and lockfiles (collapse in PR diffs)
+ios/DevBoost/DevBoost.xcodeproj/** linguist-generated=true
+ios/DevBoost/Package.resolved linguist-generated=true
+
+# Documentation
+docs/** linguist-documentation=true
+
+# Keep GitHub's primary language card focused on native Apple (iOS + macOS) Swift code
+# without collapsing Python/web/test files in PR diffs.
+*.py linguist-detectable=false
+dashboard/** linguist-detectable=false
+tests/** linguist-detectable=false
+ios/DevBoost/Tests/** linguist-detectable=false
+scripts/** linguist-detectable=false
+bin/** linguist-detectable=false
+*.sh linguist-detectable=false
+
+# Keep shell scripts LF
+*.sh text eol=lf
+bin/* text eol=lf
