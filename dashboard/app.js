@@ -816,26 +816,27 @@
       }
     }
 
-    function renderTabs() {
+    function renderTabs(force = false) {
       if (serverDrag) return;
       const bar = document.getElementById("tabs-bar");
-      if (!allServers.length) {
-        bar.innerHTML = '<span style="font-size:12px; color:var(--text-muted);">No servers yet.</span>' +
-          '<button class="btn btn-sm server-manage-button" onclick="navigatePage(\'servers\')">Manage servers</button>';
-        return;
-      }
-      bar.innerHTML = allServers.map(s => {
-        const isActive = connectedServerIds.has(s.id);
-        const isViewed = s.id === viewedServerId;
-        const dotCls = isViewed && !isActive ? "tab-dot preview" : (serverReachability[s.id] === true ? "tab-dot online" : "tab-dot");
-        return `<div class="tab ${isViewed ? 'active' : ''}${isViewed && !isActive ? ' preview' : ''}" data-server-id="${s.id}" draggable="true"
-            onclick="selectServer('${s.id}')" ondragstart="onServerTabDragStart(event, '${s.id}')"
-            ondragend="onServerTabDragEnd()"
-            title="${escapeHtml(s.ssh_host)}${s.ip ? ' (' + escapeHtml(s.ip) + ')' : ''}">
-          <span class="${dotCls}"></span>
-          <span class="tab-name">${escapeHtml(s.name || s.ssh_host)}</span>
-        </div>`;
-      }).join("") + `<button class="btn btn-sm server-manage-button" onclick="navigatePage('servers')">Manage servers</button>`;
+      const nextHtml = !allServers.length
+        ? '<span style="font-size:12px; color:var(--text-muted);">No servers yet.</span>' +
+          '<button class="btn btn-sm server-manage-button" onclick="navigatePage(\'servers\')">Manage servers</button>'
+        : allServers.map(s => {
+            const isActive = connectedServerIds.has(s.id);
+            const isViewed = s.id === viewedServerId;
+            const dotCls = isViewed && !isActive ? "tab-dot preview" : (serverReachability[s.id] === true ? "tab-dot online" : "tab-dot");
+            return `<div class="tab ${isViewed ? 'active' : ''}${isViewed && !isActive ? ' preview' : ''}" data-server-id="${s.id}" draggable="true"
+                onclick="selectServer('${s.id}')" ondragstart="onServerTabDragStart(event, '${s.id}')"
+                ondragend="onServerTabDragEnd()"
+                title="${escapeHtml(s.ssh_host)}${s.ip ? ' (' + escapeHtml(s.ip) + ')' : ''}">
+              <span class="${dotCls}"></span>
+              <span class="tab-name">${escapeHtml(s.name || s.ssh_host)}</span>
+            </div>`;
+          }).join("") + `<button class="btn btn-sm server-manage-button" onclick="navigatePage('servers')">Manage servers</button>`;
+      if (!force && bar.dataset.renderedHtml === nextHtml) return;
+      bar.dataset.renderedHtml = nextHtml;
+      bar.innerHTML = nextHtml;
     }
 
     function onServerTabDragStart(e, sid) {
@@ -851,22 +852,20 @@
       return dropServerDrag(e);
     }
 
-    function renderServerManagement() {
+    function renderServerManagement(force = false) {
       if (serverDrag) return;
       const list = document.getElementById("server-management-list");
       if (!list) return;
-      if (!allServers.length) {
-        list.innerHTML = '<div class="empty-state">No servers configured yet. Add an SSH connection to get started.</div>';
-        return;
-      }
-      list.innerHTML = allServers.map(s => {
-        const isActive = connectedServerIds.has(s.id);
-        const reachability = serverReachability[s.id];
-        const dotCls = reachability === true ? "tab-dot online" : "tab-dot";
-        const status = isActive
-          ? (reachability === true ? "Connected · Online" : (reachability === false ? "Connected · Offline" : "Connected · Not checked"))
-          : "Disconnected";
-        return `<article class="server-management-item" data-server-id="${s.id}">
+      const nextHtml = !allServers.length
+        ? '<div class="empty-state">No servers configured yet. Add an SSH connection to get started.</div>'
+        : allServers.map(s => {
+            const isActive = connectedServerIds.has(s.id);
+            const reachability = serverReachability[s.id];
+            const dotCls = reachability === true ? "tab-dot online" : "tab-dot";
+            const status = isActive
+              ? (reachability === true ? "Connected · Online" : (reachability === false ? "Connected · Offline" : "Connected · Not checked"))
+              : "Disconnected";
+            return `<article class="server-management-item" data-server-id="${s.id}">
           <div class="server-management-details">
             <div class="server-management-name"><span class="${dotCls}"></span>${escapeHtml(s.name || s.ssh_host)}${isActive ? '<span class="badge badge-active">Active</span>' : ''}</div>
             <div class="server-management-host">${escapeHtml(s.ssh_host)}${s.ip ? ` · ${escapeHtml(s.ip)}` : ''}</div>
@@ -881,7 +880,10 @@
             <button class="btn btn-sm btn-danger" onclick="removeServerTab('${s.id}')">Remove</button>
           </div>
         </article>`;
-      }).join("");
+          }).join("");
+      if (!force && list.dataset.renderedHtml === nextHtml) return;
+      list.dataset.renderedHtml = nextHtml;
+      list.innerHTML = nextHtml;
     }
 
     function onServerCardDragStart(e, sid) {
@@ -952,8 +954,8 @@
       source.removeAttribute("aria-grabbed");
       shadow.remove();
       serverDrag = null;
-      renderTabs();
-      renderServerManagement();
+      renderTabs(true);
+      renderServerManagement(true);
     }
 
     async function dropServerDrag(e) {

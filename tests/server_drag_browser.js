@@ -230,9 +230,14 @@ async function main() {
   assert.ok((await evaluate("window.dragTrace.filter(event => event.type === 'dragstart')")).every(event => event.trusted),
     "Regression must exercise browser-produced drag events");
   const betaTab = await rect(selectorFor("tab", "beta"));
-  await mouse("mousePressed", betaTab.x + betaTab.width / 2, betaTab.y + betaTab.height / 2);
-  await mouse("mouseReleased", betaTab.x + betaTab.width / 2, betaTab.y + betaTab.height / 2, false);
-  assert.equal(await evaluate("document.querySelector('#tabs-bar .active.preview')?.dataset.serverId"), "beta",
+  const betaX = betaTab.x + betaTab.width / 2;
+  const betaY = betaTab.y + betaTab.height / 2;
+  await mouse("mouseMoved", betaX, betaY, false);
+  await mouse("mousePressed", betaX, betaY);
+  // A background status poll landing mid-click must not replace tab nodes and swallow the click.
+  await evaluate("fetchStatus()");
+  await mouse("mouseReleased", betaX, betaY, false);
+  await until("document.querySelector('#tabs-bar .active.preview')?.dataset.serverId === 'beta'",
     "Tab peeking must highlight the clicked tab as a preview, not connect it");
   assert.equal(await evaluate("document.querySelectorAll('#tabs-bar .tab.preview').length"), 1, "Only the peeked tab is a preview");
   await send("Page.reload", {ignoreCache: true});

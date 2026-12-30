@@ -108,7 +108,11 @@ def serve_fixture():
             query = urllib.parse.parse_qs(parsed.query)
             configured_servers = [] if os.environ.get("DEVBOOST_EMPTY_FIXTURE") else devboost.get_servers()
             if path == "/api/servers":
-                return self._send_json({"servers": configured_servers})
+                return self._send_json({
+                    "servers": configured_servers,
+                    "active_server_id": "alpha" if configured_servers else "",
+                    "connected_server_ids": ["alpha"] if configured_servers else [],
+                })
             if path == "/api/status":
                 return self._send_json({"servers": configured_servers,
                                         "server_id": query.get("server", ["alpha"])[0],
